@@ -198,24 +198,41 @@ class _AnonymousFeedbackScreenState extends State<AnonymousFeedbackScreen> {
                                         Text(question.question),
                                         const SizedBox(height: 8),
                                         const Text("1 = Strongly Disagree, 5 = Strongly Agree"),
-                                        RadioGroup<int>(
-                                          groupValue: _answers[question.id],
-                                          onChanged: (value) {
-                                            if (value != null) {
-                                              setState(() => _answers[question.id] = value);
-                                            }
-                                          },
-                                          child: Row(
-                                            children: [1, 2, 3, 4, 5].map((score) {
-                                              return Expanded(
-                                                child: RadioListTile<int>(
-                                                  value: score,
-                                                  title: Text(score.toString()),
-                                                ),
-                                              );
-                                            }).toList(),
-                                          ),
-                                        ),
+                                        Row(
+                                           mainAxisAlignment:
+                                               MainAxisAlignment.spaceEvenly,
+                                           children: [1, 2, 3, 4, 5]
+                                               .map((score) => GestureDetector(
+                                                     onTap: () => setState(
+                                                         () => _answers[
+                                                             question.id] =
+                                                             score),
+                                                     child: Column(
+                                                       children: [
+                                                         Radio<int>(
+                                                           value: score,
+                                                           groupValue:
+                                                               _answers[
+                                                                   question.id],
+                                                           onChanged: (v) =>
+                                                               setState(() =>
+                                                                   _answers[
+                                                                       question
+                                                                           .id] =
+                                                                       v),
+                                                         ),
+                                                         Text(
+                                                           score.toString(),
+                                                           style:
+                                                               const TextStyle(
+                                                                   fontSize:
+                                                                       12),
+                                                         ),
+                                                       ],
+                                                     ),
+                                                   ))
+                                               .toList(),
+                                         ),
                                       ],
                                     ),
                                   ),

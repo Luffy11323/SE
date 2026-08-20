@@ -243,62 +243,97 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
     return Scaffold(
       backgroundColor: AppColors.primaryDark,
-      appBar: AppBar(
-        backgroundColor: Colors.transparent,
-        elevation: 0,
-        title: Text(
-          "Settings",
-          style: TextStyle(color: AppColors.textLight, fontSize: 20),
+      body: SafeArea(
+        child: ListView(
+          padding: const EdgeInsets.all(16),
+          children: [
+            // ── Header
+            Padding(
+              padding: const EdgeInsets.fromLTRB(8, 8, 8, 20),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    'Settings',
+                    style: TextStyle(
+                      fontSize: 28,
+                      fontWeight: FontWeight.w800,
+                      color: AppColors.textLight,
+                      letterSpacing: -0.5,
+                    ),
+                  ),
+                  const SizedBox(height: 4),
+                  Text(
+                    'Notifications, preferences, account',
+                    style: TextStyle(
+                      fontSize: 14,
+                      color: AppColors.textLight.withValues(alpha: 0.6),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            // Reminder time
+            ListTile(
+              tileColor: AppColors.cardBackground.withValues(alpha: 0.4),
+              shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(16)),
+              title: Text(
+                'Daily Reflection Time',
+                style: TextStyle(color: AppColors.textLight, fontSize: 16),
+              ),
+              subtitle: Text(
+                _reminderTime == null
+                    ? 'Not set'
+                    : _reminderTime!.format(context),
+                style:
+                    TextStyle(color: AppColors.textLight.withValues(alpha: 0.7)),
+              ),
+              trailing:
+                  Icon(Icons.chevron_right, color: AppColors.accentGreen),
+              onTap: () => _pickTime(context),
+            ),
+
+            const SizedBox(height: 12),
+
+            // Faith reminders toggle
+            SwitchListTile(
+              tileColor: AppColors.cardBackground.withValues(alpha: 0.4),
+              shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(16)),
+              title: Text(
+                'Gentle Faith-Based Encouragement',
+                style: TextStyle(color: AppColors.textLight, fontSize: 16),
+              ),
+              subtitle: Text(
+                'Optional reminders inspired by mercy & patience',
+                style:
+                    TextStyle(color: AppColors.textLight.withValues(alpha: 0.7)),
+              ),
+              value: _religiousReminders,
+              activeThumbColor: AppColors.accentGreen,
+              onChanged: _toggleFaithReminders,
+            ),
+
+            const SizedBox(height: 12),
+
+            // Logout
+            ListTile(
+              tileColor: AppColors.cardBackground.withValues(alpha: 0.4),
+              shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(16)),
+              title: Text(
+                'Logout',
+                style: TextStyle(color: AppColors.textLight, fontSize: 16),
+              ),
+              trailing:
+                  Icon(Icons.logout_rounded, color: AppColors.accentGreen),
+              onTap: _logout,
+            ),
+
+            const SizedBox(height: 100),
+          ],
         ),
-      ),
-      body: ListView(
-        padding: const EdgeInsets.all(16),
-        children: [
-          // Reminder time
-          ListTile(
-            title: Text(
-              "Daily Reflection Time",
-              style: TextStyle(color: AppColors.textLight, fontSize: 16),
-            ),
-            subtitle: Text(
-              _reminderTime == null
-                  ? "Not set"
-                  : _reminderTime!.format(context),
-              style: TextStyle(color: AppColors.textLight.withValues(alpha: 0.7)),
-            ),
-            trailing: Icon(Icons.chevron_right, color: AppColors.accentGreen),
-            onTap: () => _pickTime(context),
-          ),
-
-          const Divider(color: AppColors.cardBackground),
-
-          // Faith reminders toggle
-          SwitchListTile(
-            title: Text(
-              "Gentle Faith-Based Encouragement",
-              style: TextStyle(color: AppColors.textLight, fontSize: 16),
-            ),
-            subtitle: Text(
-              "Optional reminders inspired by mercy & patience",
-              style: TextStyle(color: AppColors.textLight.withValues(alpha: 0.7)),
-            ),
-            value: _religiousReminders,
-            activeThumbColor: AppColors.accentGreen,
-            onChanged: _toggleFaithReminders,
-          ),
-
-          const Divider(color: AppColors.cardBackground),
-
-          // Logout
-          ListTile(
-            title: Text(
-              "Logout",
-              style: TextStyle(color: AppColors.textLight, fontSize: 16),
-            ),
-            trailing: Icon(Icons.logout_rounded, color: AppColors.accentGreen),
-            onTap: _logout,
-          ),
-        ],
       ),
     );
   }

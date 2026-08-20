@@ -20,6 +20,9 @@ import 'package:self_evaluator/screens/self_eval/reflection_questions_screen.dar
 import 'package:self_evaluator/screens/self_eval/reflection_summary_screen.dart';
 import 'package:self_evaluator/screens/self_eval/reflection_history_screen.dart';
 import 'package:self_evaluator/screens/profile/settings_screen.dart';
+import 'package:self_evaluator/screens/chatbot/chatbot_screen.dart';
+import 'package:self_evaluator/screens/pool/my_pools_screen.dart';
+import 'package:self_evaluator/screens/pool/create_pool_screen.dart';
 
 // Constants
 import 'package:self_evaluator/constants/app_routes.dart';
@@ -103,7 +106,6 @@ class MyApp extends StatelessWidget {
             break;
 
           case AppRoutes.reflectionSummary:
-            // Expect arguments: {'answers': Map<String, int>, 'startedAt': DateTime?}
             final args = settings.arguments as Map<String, dynamic>?;
             page = ReflectionSummaryScreen(
               answers: args?['answers'] as Map<String, int>? ?? {},
@@ -117,6 +119,21 @@ class MyApp extends StatelessWidget {
 
           case AppRoutes.settings:
             page = const SettingsScreen();
+            break;
+
+          case AppRoutes.chatbot:
+            final chatArgs = settings.arguments as Map<String, dynamic>?;
+            page = ChatbotScreen(
+              initialCategory: chatArgs?['category'] as String?,
+            );
+            break;
+
+          case AppRoutes.poolsHome:
+            page = const MyPoolsScreen();
+            break;
+
+          case AppRoutes.createPool:
+            page = const CreatePoolScreen();
             break;
 
           default:

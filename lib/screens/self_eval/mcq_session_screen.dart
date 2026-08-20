@@ -3,33 +3,11 @@
 import 'package:flutter/material.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:self_evaluator/constants/colors.dart';
+import 'package:self_evaluator/models/mcq_question_model.dart';
 import 'package:self_evaluator/services/journey_service.dart';
 import 'package:self_evaluator/utils/haptic_feedback.dart';
 import 'package:http/http.dart' as http;
 import 'dart:convert';
-
-class MCQQuestion {
-  final String id;
-  final String question;
-  final List<String> options;
-  final String? recordId;
-
-  MCQQuestion({
-    required this.id,
-    required this.question,
-    required this.options,
-    this.recordId,
-  });
-
-  factory MCQQuestion.fromMap(Map<String, dynamic> map) {
-    return MCQQuestion(
-      id: map['id'] ?? '',
-      question: map['question'] ?? '',
-      options: List<String>.from(map['options'] ?? []),
-      recordId: map['recordId'],
-    );
-  }
-}
 
 class MCQSessionScreen extends StatefulWidget {
   final String category;
@@ -101,18 +79,10 @@ class _MCQSessionScreenState extends State<MCQSessionScreen>
     setState(() => _isLoading = true);
 
     try {
-      // Send initial message to trigger MCQ generation
-      await supabase.from('chat_history').insert({
-        'user_id': _userId,
-        'message_type': 'user',
-        'content': 'I want to start a ${widget.category} reflection journey',
-        'category_context': widget.category,
-      });
-
-      // Wait a bit for backend to process
-      await Future.delayed(const Duration(seconds: 2));
-      
-      // Load generated questions
+      // TODO(engine-2): Call POST /chat with 'start journey' trigger instead of
+      // inserting directly into chat_history. The backend will generate MCQs and
+      // write them to the `journeys` table.
+      // For now, attempt to load any existing pending questions.
       await _loadPendingQuestions();
     } catch (e) {
       debugPrint('Error starting session: $e');
@@ -176,7 +146,7 @@ class _MCQSessionScreenState extends State<MCQSessionScreen>
     _channel = supabase.channel('mcq_session_${widget.category}').onPostgresChanges(
       event: PostgresChangeEvent.all,
       schema: 'public',
-      table: 'chat_history',
+      table: 'journeys', // listen to journeys table, not chat_history
       filter: PostgresChangeFilter(
         type: PostgresChangeFilterType.eq,
         column: 'user_id',
@@ -184,26 +154,22 @@ class _MCQSessionScreenState extends State<MCQSessionScreen>
       ),
       callback: (payload) {
         if (!mounted) return;
-        
-        final newRecord = payload.newRecord;
-        if (newRecord['category_context'] == widget.category &&
-            newRecord['message_type'] == 'bot') {
-          
-          // Update summary data
-          setState(() {
-            _cumulativeSummary = newRecord['cumulative_summary'] as String?;
-            _progressNote = newRecord['progress_note'] as String?;
-            _voiceAnswer = newRecord['voice_answer'] as String?;
-          });
 
-          // Check for new MCQ
-          if (newRecord['mcq_question'] != null) {
-            _loadPendingQuestions();
-          }
+        final newRecord = payload.newRecord;
+        if (newRecord['category'] == widget.category) {
+          setState(() {
+            _cumulativeSummary =
+                (newRecord['cumulative_summary'] as Map?)?['progress_note']
+                    as String?;
+            _progressNote =
+                (newRecord['cumulative_summary'] as Map?)?['progress_note']
+                    as String?;
+          });
         }
       },
     ).subscribe();
   }
+
 
   Future<void> _submitAnswer(String answer) async {
     if (_isSubmitting) return;

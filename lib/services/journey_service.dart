@@ -2,10 +2,8 @@
 
 import 'package:flutter/foundation.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
-import 'package:self_evaluator/screens/self_eval/mcq_session_screen.dart';
-import 'package:self_evaluator/screens/journeys/journeys_dashboard_screen.dart';
-import 'package:http/http.dart' as http;
-import 'dart:convert';
+import 'package:self_evaluator/models/mcq_question_model.dart';
+import 'package:self_evaluator/models/category_journey_model.dart';
 
 class JourneyService {
   final supabase = Supabase.instance.client;
@@ -62,37 +60,28 @@ class JourneyService {
     }
   }
 
-  /// Get all pending MCQ questions for a category
+  /// Get all pending MCQ questions for a category.
+  /// Reads from `journeys.pending_questions` JSONB array (backend schema).
   Future<List<MCQQuestion>> getPendingQuestions(String userId, String category) async {
     try {
       final response = await supabase
-          .from('chat_history')
-          .select()
+          .from('journeys')
+          .select('pending_questions')
           .eq('user_id', userId)
-          .eq('category_context', category)
-          .eq('message_type', 'bot')
-          .not('mcq_question', 'is', null)
-          .order('happened_at', ascending: true);
+          .eq('category', category)
+          .maybeSingle();
 
-      final questions = <MCQQuestion>[];
+      if (response == null) return [];
 
-      for (final record in response) {
-        final mcqData = record['mcq_question'];
-        if (mcqData != null && mcqData is Map) {
-          questions.add(MCQQuestion(
-            id: record['id'] as String,
-            question: mcqData['question'] as String? ?? 'Question',
-            options: List<String>.from(mcqData['options'] as List? ?? []),
-            recordId: record['id'] as String?,
-          ));
-        }
-      }
+      final pending = response['pending_questions'] as List?;
+      if (pending == null || pending.isEmpty) return [];
 
-      return questions;
+      return pending
+          .whereType<Map<String, dynamic>>()
+          .map((q) => MCQQuestion.fromMap(q))
+          .toList();
     } catch (e) {
-      if (kDebugMode) {
-        print('Error getting pending questions: $e');
-      }
+      if (kDebugMode) print('Error getting pending questions: $e');
       return [];
     }
   }

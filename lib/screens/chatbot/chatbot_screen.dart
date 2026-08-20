@@ -1,7 +1,6 @@
 // lib/screens/chatbot/chatbot_screen.dart
 
 import 'package:flutter/material.dart';
-import 'package:self_evaluator/screens/self_eval/mcq_session_screen.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:vibration/vibration.dart';
 import 'package:speech_to_text/speech_to_text.dart';
@@ -24,7 +23,8 @@ class ChatMessage {
 }
 
 class ChatbotScreen extends StatefulWidget {
-  const ChatbotScreen({super.key});
+  final String? initialCategory;
+  const ChatbotScreen({super.key, this.initialCategory});
 
   @override
   State<ChatbotScreen> createState() => _ChatbotScreenState();
@@ -128,16 +128,14 @@ class _ChatbotScreenState extends State<ChatbotScreen> with TickerProviderStateM
           .order('happened_at', ascending: true)
           .limit(50);
 
-      if (mounted) {
-        setState(() {
-          _messages.addAll(response.map((e) => ChatMessage(
-                isBot: e['message_type'] == 'bot',
-                content: e['content'] as String,
-                timestamp: DateTime.parse(e['happened_at']),
-              )));
-          _scrollToBottom();
-        });
-      }
+      setState(() {
+        _messages.addAll(response.map((e) => ChatMessage(
+              isBot: e['message_type'] == 'bot' || e['is_from_bot'] == true,
+              content: e['content'] as String? ?? '',
+              timestamp: DateTime.parse(e['happened_at'] as String),
+            )));
+        _scrollToBottom();
+      });
     } catch (e) {
       debugPrint('History load error: $e');
     }
@@ -157,38 +155,36 @@ class _ChatbotScreenState extends State<ChatbotScreen> with TickerProviderStateM
         if (!mounted) return;
 
         final newRecord = payload.newRecord;
-        if (newRecord['user_id'] != _userId) return;
+        if (newRecord == null) return;
 
-        final isInsertOrUpdate = payload.eventType == PostgresChangeEvent.insert ||
-            payload.eventType == PostgresChangeEvent.update;
+        // Deduplicate: skip if message already in list (by content + time)
+        final exists = _messages.any((m) =>
+            m.content == (newRecord['content'] as String?) &&
+            m.timestamp.isAtSameMomentAs(DateTime.parse(newRecord['happened_at'] as String)));
 
-        if (isInsertOrUpdate) {
-          setState(() {
-            _isTyping = false;
-            
-            // Extract journey metadata if present
-            if (newRecord['cumulative_summary'] != null) {
-              _journeySummary = newRecord['cumulative_summary'] as String;
-            }
-            if (newRecord['progress_note'] != null) {
-              _progressNote = newRecord['progress_note'] as String;
-            }
-            if (newRecord['pending_count'] != null) {
-              _pendingCount = newRecord['pending_count'] as int;
-            }
-            
-            _messages.add(ChatMessage(
-              isBot: newRecord['message_type'] == 'bot',
-              content: newRecord['content'] as String,
-              timestamp: DateTime.parse(newRecord['happened_at']),
-            ));
-            _scrollToBottom();
-            if (newRecord['message_type'] == 'bot') {
-              Vibration.vibrate(duration: 50);
-              _speakBotMessage(newRecord['content'] as String);
-            }
-          });
-        }
+        if (exists) return;
+
+        setState(() {
+          _isTyping = false;
+
+          // Update journey state
+          _journeySummary = newRecord['cumulative_summary'] as String?;
+          _progressNote = newRecord['progress_note'] as String?;
+          _pendingCount = newRecord['pending_count'] as int?;
+
+          _messages.add(ChatMessage(
+            isBot: newRecord['message_type'] == 'bot' || newRecord['is_from_bot'] == true,
+            content: newRecord['content'] as String? ?? '',
+            timestamp: DateTime.parse(newRecord['happened_at'] as String),
+          ));
+
+          _scrollToBottom();
+
+          if (newRecord['message_type'] == 'bot' || newRecord['is_from_bot'] == true) {
+            Vibration.vibrate(duration: 50);
+            _speak(newRecord['content'] as String? ?? '');
+          }
+        });
       },
     ).subscribe();
   }
@@ -198,10 +194,7 @@ class _ChatbotScreenState extends State<ChatbotScreen> with TickerProviderStateM
       context: context,
       builder: (context) => AlertDialog(
         backgroundColor: AppColors.cardBackground,
-        title: Text(
-          'Reset Journey?',
-          style: TextStyle(color: AppColors.textLight),
-        ),
+        title: Text('Reset Journey?', style: TextStyle(color: AppColors.textLight)),
         content: Text(
           'This will clear your conversation history and start fresh. Are you sure?',
           style: TextStyle(color: AppColors.textLight.withValues(alpha: 0.8)),
@@ -224,16 +217,10 @@ class _ChatbotScreenState extends State<ChatbotScreen> with TickerProviderStateM
     setState(() => _isResetting = true);
 
     try {
-      // Get the base URL from your Supabase config
-      final supabaseUrl = "https://jjnbusmjsgjyjgomhuij.supabase.co";
-      final baseUrl = supabaseUrl.replaceAll('/rest/v1', '');
-      
       final response = await http.post(
-        Uri.parse('$baseUrl/functions/v1/reset-journey/$_userId'),
-        headers: {
-          'Authorization': 'Bearer ${supabase.auth.currentSession?.accessToken}',
-          'Content-Type': 'application/json',
-        },
+        Uri.parse('https://frnklnwrld-Me.hf.space/reset-journey/$_userId'),
+        headers: {'Content-Type': 'application/json'},
+        body: jsonEncode({'category': widget.initialCategory ?? 'General'}),
       );
 
       if (response.statusCode == 200) {
@@ -241,30 +228,20 @@ class _ChatbotScreenState extends State<ChatbotScreen> with TickerProviderStateM
           _messages.clear();
           _journeySummary = null;
           _progressNote = null;
-          _pendingCount = null;
+          _pendingCount = 0;
         });
-        
-        if (mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(
-              content: Text('Journey reset successfully'),
-              backgroundColor: AppColors.accentGreen,
-            ),
-          );
-        }
+
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Journey reset successfully'), backgroundColor: AppColors.accentGreen),
+        );
       } else {
         throw Exception('Reset failed: ${response.body}');
       }
     } catch (e) {
-      debugPrint('Reset journey error: $e');
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text('Failed to reset journey: $e'),
-            backgroundColor: Colors.red,
-          ),
-        );
-      }
+      debugPrint('Reset error: $e');
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Failed to reset: $e'), backgroundColor: Colors.red),
+      );
     } finally {
       setState(() => _isResetting = false);
     }
@@ -322,22 +299,19 @@ class _ChatbotScreenState extends State<ChatbotScreen> with TickerProviderStateM
     await _tts.speak(text);
   }
 
-  Future<void> _speakBotMessage(String text) async {
-    await _speak(text);
-  }
-
   Future<void> _sendMessage(String text, {bool fromVoice = false}) async {
     text = text.trim();
     if (text.isEmpty) return;
 
-    final message = ChatMessage(
+    // 1. Optimistic UI update (user message)
+    final userMessage = ChatMessage(
       isBot: false,
       content: text,
       timestamp: DateTime.now(),
     );
 
     setState(() {
-      _messages.add(message);
+      _messages.add(userMessage);
       _textController.clear();
       _liveTranscription = '';
       _isTyping = true;
@@ -347,23 +321,89 @@ class _ChatbotScreenState extends State<ChatbotScreen> with TickerProviderStateM
     Vibration.vibrate(duration: 10);
 
     try {
-      await supabase.from('chat_history').insert({
-        'user_id': _userId,
-        'message_type': 'user',
-        'content': text,
-        'category_context': 'General',
-      });
+      // 2. Call FastAPI /chat (category-aware)
+      final apiResponse = await http.post(
+        Uri.parse('https://frnklnwrld-Me.hf.space/chat'),
+        headers: {'Content-Type': 'application/json'},
+        body: jsonEncode({
+          'message': text,
+          'user_id': _userId,
+          'category': widget.initialCategory ?? 'General',
+        }),
+      );
 
-      if (fromVoice) {
-        await _speak("Alhamdulillah, got it...");
+      if (apiResponse.statusCode == 200) {
+        final data = jsonDecode(apiResponse.body);
+        final botContent = data['voice_answer'] ?? 'No reply received';
+
+        // 3. Add bot reply to UI
+        final botMessage = ChatMessage(
+          isBot: true,
+          content: botContent,
+          timestamp: DateTime.now(),
+        );
+
+        setState(() {
+          _isTyping = false;
+          _messages.add(botMessage);
+          _scrollToBottom();
+
+          if (data['voice_answer'] != null) {
+            _speak(data['voice_answer']);
+          }
+
+          _journeySummary = data['cumulative_summary'];
+          _progressNote = data['progress_note'];
+          _pendingCount = data['pending_count'];
+        });
+
+        // 4. Save both messages to Supabase (for history & other devices)
+        await supabase.from('chat_history').insert([
+          {
+            'user_id': _userId,
+            'message_type': 'user',
+            'content': text,
+            'category_context': widget.initialCategory ?? 'General',
+            'happened_at': DateTime.now().toUtc().toIso8601String(),
+          },
+          {
+            'user_id': _userId,
+            'message_type': 'bot',
+            'content': botContent,
+            'category_context': widget.initialCategory ?? 'General',
+            'cumulative_summary': data['cumulative_summary'],
+            'progress_note': data['progress_note'],
+            'pending_count': data['pending_count'],
+            'voice_answer': data['voice_answer'],
+            'happened_at': DateTime.now().toUtc().toIso8601String(),
+          },
+        ]);
+      } else {
+        throw Exception('API returned ${apiResponse.statusCode}');
       }
     } catch (e) {
-      debugPrint('Send message error: $e');
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Failed to send message: $e')),
-        );
-      }
+      debugPrint('Send error: $e');
+
+      // Fallback UI message
+      setState(() {
+        _isTyping = false;
+        _messages.add(ChatMessage(
+          isBot: true,
+          content: 'Sorry, could not connect right now. Please try again.',
+          timestamp: DateTime.now(),
+        ));
+        _scrollToBottom();
+      });
+
+      // Still save user message
+      try {
+        await supabase.from('chat_history').insert({
+          'user_id': _userId,
+          'message_type': 'user',
+          'content': text,
+          'category_context': 'General',
+        });
+      } catch (_) {}
     }
   }
 
@@ -420,10 +460,7 @@ class _ChatbotScreenState extends State<ChatbotScreen> with TickerProviderStateM
       decoration: BoxDecoration(
         color: AppColors.accentGreen.withValues(alpha: 0.15),
         borderRadius: BorderRadius.circular(16),
-        border: Border.all(
-          color: AppColors.accentGreen.withValues(alpha: 0.3),
-          width: 1.5,
-        ),
+        border: Border.all(color: AppColors.accentGreen.withValues(alpha: 0.3), width: 1.5),
         boxShadow: [
           BoxShadow(
             color: AppColors.accentGreen.withValues(alpha: 0.1),
@@ -437,15 +474,11 @@ class _ChatbotScreenState extends State<ChatbotScreen> with TickerProviderStateM
         children: [
           Row(
             children: [
-              Icon(
-                Icons.auto_awesome,
-                color: AppColors.accentGreen,
-                size: 24,
-              ),
+              Icon(Icons.auto_awesome, color: AppColors.accentGreen, size: 24),
               const SizedBox(width: 8),
               Expanded(
                 child: Text(
-                  'Journey Summary',
+                  'Journey Progress',
                   style: TextStyle(
                     color: AppColors.accentGreen,
                     fontSize: 18,
@@ -453,7 +486,7 @@ class _ChatbotScreenState extends State<ChatbotScreen> with TickerProviderStateM
                   ),
                 ),
               ),
-              if (_journeySummary != null)
+              if (_pendingCount != null)
                 IconButton(
                   icon: Icon(Icons.refresh, color: AppColors.accentGreen),
                   onPressed: _isResetting ? null : _resetJourney,
@@ -461,17 +494,6 @@ class _ChatbotScreenState extends State<ChatbotScreen> with TickerProviderStateM
                 ),
             ],
           ),
-          if (_journeySummary != null) ...[
-            const SizedBox(height: 12),
-            Text(
-              _journeySummary!,
-              style: TextStyle(
-                color: AppColors.textLight.withValues(alpha: 0.9),
-                fontSize: 15,
-                height: 1.5,
-              ),
-            ),
-          ],
           if (_progressNote != null) ...[
             const SizedBox(height: 12),
             Container(
@@ -482,11 +504,7 @@ class _ChatbotScreenState extends State<ChatbotScreen> with TickerProviderStateM
               ),
               child: Row(
                 children: [
-                  Icon(
-                    Icons.lightbulb_outline,
-                    color: Colors.amber,
-                    size: 20,
-                  ),
+                  Icon(Icons.lightbulb_outline, color: Colors.amber, size: 20),
                   const SizedBox(width: 8),
                   Expanded(
                     child: Text(
@@ -502,30 +520,39 @@ class _ChatbotScreenState extends State<ChatbotScreen> with TickerProviderStateM
               ),
             ),
           ],
-          if (_pendingCount != null && _pendingCount! > 0) ...[
+          if (_journeySummary != null) ...[
+            const SizedBox(height: 12),
+            Text(
+              _journeySummary!,
+              style: TextStyle(color: AppColors.textLight.withValues(alpha: 0.9), fontSize: 15, height: 1.5),
+            ),
+          ],
+          if (_pendingCount != null) ...[
             const SizedBox(height: 12),
             Container(
               padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
               decoration: BoxDecoration(
-                color: Colors.orange.withValues(alpha: 0.2),
+                color: _pendingCount! > 0 ? Colors.orange.withValues(alpha: 0.2) : AppColors.accentGreen.withValues(alpha: 0.2),
                 borderRadius: BorderRadius.circular(20),
                 border: Border.all(
-                  color: Colors.orange.withValues(alpha: 0.4),
+                  color: _pendingCount! > 0 ? Colors.orange.withValues(alpha: 0.4) : AppColors.accentGreen.withValues(alpha: 0.4),
                 ),
               ),
               child: Row(
                 mainAxisSize: MainAxisSize.min,
                 children: [
                   Icon(
-                    Icons.pending_actions,
-                    color: Colors.orange,
+                    _pendingCount! > 0 ? Icons.pending_actions : Icons.check_circle,
+                    color: _pendingCount! > 0 ? Colors.orange : AppColors.accentGreen,
                     size: 18,
                   ),
                   const SizedBox(width: 6),
                   Text(
-                    '$_pendingCount pending question${_pendingCount! > 1 ? 's' : ''}',
+                    _pendingCount! > 0
+                        ? '$_pendingCount pending question${_pendingCount! > 1 ? 's' : ''}'
+                        : 'Journey complete!',
                     style: TextStyle(
-                      color: Colors.orange,
+                      color: _pendingCount! > 0 ? Colors.orange : AppColors.accentGreen,
                       fontSize: 13,
                       fontWeight: FontWeight.w600,
                     ),
@@ -562,10 +589,7 @@ class _ChatbotScreenState extends State<ChatbotScreen> with TickerProviderStateM
           PopupMenuButton<String>(
             icon: Icon(Icons.settings_voice, color: AppColors.textLight),
             onSelected: (voice) {
-              setState(() {
-                _currentVoice = voice;
-              });
-              _tts.stop();
+              setState(() => _currentVoice = voice);
               _tts.setLanguage(voice);
             },
             itemBuilder: (context) => _availableVoices
@@ -576,10 +600,8 @@ class _ChatbotScreenState extends State<ChatbotScreen> with TickerProviderStateM
       ),
       body: Column(
         children: [
-          // Journey Summary Card
           _buildJourneySummaryCard(),
 
-          // Status bar
           if (_ttsStatus.isNotEmpty || _isListening)
             Container(
               padding: const EdgeInsets.symmetric(vertical: 8),
@@ -605,7 +627,6 @@ class _ChatbotScreenState extends State<ChatbotScreen> with TickerProviderStateM
               ),
             ),
 
-          // Live preview
           if (_liveTranscription.isNotEmpty && _isListening)
             Padding(
               padding: const EdgeInsets.all(12),
@@ -661,7 +682,6 @@ class _ChatbotScreenState extends State<ChatbotScreen> with TickerProviderStateM
                   );
                 }
 
-                // Typing indicator
                 return Padding(
                   padding: const EdgeInsets.only(left: 16, top: 8),
                   child: Row(
@@ -679,102 +699,7 @@ class _ChatbotScreenState extends State<ChatbotScreen> with TickerProviderStateM
               },
             ),
           ),
-          if (_journeySummary != null ||
-              _progressNote != null ||
-              _pendingCount != null)
-            Padding(
-              padding: const EdgeInsets.all(16),
-              child: Card(
-                color: AppColors.cardBackground,
-                shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(20),
-                ),
-                child: Padding(
-                  padding: const EdgeInsets.all(20),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        "Journey Progress",
-                        style: TextStyle(
-                          fontSize: 18,
-                          fontWeight: FontWeight.bold,
-                          color: AppColors.accentGreen,
-                        ),
-                      ),
-                      const SizedBox(height: 12),
 
-                      if (_progressNote != null)
-                        Text(
-                          "Note: $_progressNote",
-                          style: TextStyle(color: AppColors.textLight),
-                        ),
-
-                      if (_journeySummary != null)
-                        Text(
-                          "Summary: $_journeySummary",
-                          style: TextStyle(color: AppColors.textLight),
-                        ),
-
-                      if (_pendingCount != null && _pendingCount! > 0)
-                        Text(
-                          "${_pendingCount!} questions remaining",
-                          style: TextStyle(color: AppColors.accentGreen),
-                        ),
-
-                      if (_pendingCount != null && _pendingCount == 0)
-                        Text(
-                          "Journey complete!",
-                          style: TextStyle(color: AppColors.accentGreen),
-                        ),
-
-                      const SizedBox(height: 12),
-
-                      if (_pendingCount != null && _pendingCount! > 0)
-                        ElevatedButton(
-                          onPressed: () {
-                            Navigator.push(
-                              context,
-                              MaterialPageRoute(
-                                builder: (context) => MCQSessionScreen(
-                                  category: 'Current',
-                                  isNewSession: false,
-                                ),
-                              ),
-                            );
-                          },
-                          child: const Text("Continue Journey"),
-                        ),
-
-                      if (_pendingCount != null)
-                        TextButton(
-                          onPressed: () async {
-                            setState(() => _isResetting = true);
-
-                            await supabase.functions.invoke(
-                              'reset-journey',
-                              body: {'user_id': _userId},
-                            );
-
-                            setState(() {
-                              _journeySummary = null;
-                              _progressNote = null;
-                              _pendingCount = 0;
-                              _isResetting = false;
-                            });
-                          },
-                          child: Text(
-                            "Reset Journey",
-                            style: TextStyle(color: AppColors.errorColor),
-                          ),
-                        ),
-                    ],
-                  ),
-                ),
-              ),
-            ),
-
-          // Input area
           Container(
             padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
             decoration: BoxDecoration(
@@ -833,5 +758,4 @@ class _ChatbotScreenState extends State<ChatbotScreen> with TickerProviderStateM
       ),
     );
   }
-
 }

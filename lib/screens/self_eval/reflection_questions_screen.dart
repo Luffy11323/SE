@@ -115,30 +115,53 @@ class _ReflectionQuestionsScreenState extends State<ReflectionQuestionsScreen>
 
     try {
       final String jsonString = await rootBundle.loadString('assets/data/self_eval_full_questions.json');
-      final List<dynamic> allQuestions = json.decode(jsonString);
+      final List<dynamic> rawData = json.decode(jsonString);
 
-      // Filter by selected category
+      // Safe cast: only keep valid question objects
+      final allQuestions = rawData.whereType<Map<String, dynamic>>().where((q) {
+        // Must have question and category as strings
+        return q['question'] is String && 
+              (q['question'] as String).isNotEmpty &&
+              q['category'] is String;
+      }).toList();
+
+      if (allQuestions.isEmpty) {
+        throw Exception('No valid questions found in JSON file');
+      }
+
       final category = widget.category;
 
+      // Filter by category (null-safe)
       final filtered = allQuestions.where((q) {
         final qCat = q['category'] as String?;
         return category == null || qCat == category;
       }).toList();
 
-      if (filtered.isEmpty) {
-        throw Exception('No questions found for category: $category');
+      // If no match for category → fallback to any 10 questions
+      List<Map<String, dynamic>> selected;
+      if (filtered.isNotEmpty) {
+        filtered.shuffle();
+        selected = filtered.take(10).toList();
+      } else {
+        // Fallback: use random from all
+        allQuestions.shuffle();
+        selected = allQuestions.take(10).toList();
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(
+              content: Text('No questions for this category — showing general ones'),
+              backgroundColor: Colors.orange,
+            ),
+          );
+        }
       }
 
-      // Shuffle and take 10
-      filtered.shuffle();
-      final selected = filtered.take(10).toList();
-
       setState(() {
-        _questions = List<Map<String, dynamic>>.from(selected);
+        _questions = selected;
         _isLoading = false;
       });
 
-      // Pre-fill neutral (3) for scale questions
+      // Pre-fill neutral answer (3 = "Sometimes") for scale mode
       if (!widget.isMCQMode) {
         for (int i = 0; i < _questions.length; i++) {
           _answers[i.toString()] = 3;
@@ -146,20 +169,21 @@ class _ReflectionQuestionsScreenState extends State<ReflectionQuestionsScreen>
       }
 
       if (kDebugMode) {
-        print('Loaded ${selected.length} questions for category: $category');
+        print('Loaded ${selected.length} questions for category: ${category ?? "All"}');
       }
-    } catch (e) {
-      if (kDebugMode) {
-        print('Error loading questions: $e');
-      }
+    } catch (e, stackTrace) {
+      debugPrint('Error loading questions: $e\n$stackTrace');
+
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
-            content: Text('Failed to load questions. Please try again.'),
+            content: Text('Failed to load questions: $e'),
             backgroundColor: AppColors.errorColor,
+            duration: const Duration(seconds: 5),
           ),
         );
       }
+
       setState(() => _isLoading = false);
     }
   }

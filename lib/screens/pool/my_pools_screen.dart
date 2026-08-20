@@ -126,7 +126,7 @@ class _MyPoolsScreenState extends State<MyPoolsScreen> {
 
                                       // Use SharePlus.instance.share() instead of deprecated Share.share()
                                       await SharePlus.instance
-                                          .share(message as ShareParams);
+                                          .share(ShareParams(text: message));
                                     } catch (e) {
                                       if (mounted) {
                                         // ignore: use_build_context_synchronously

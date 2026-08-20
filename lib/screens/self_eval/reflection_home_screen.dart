@@ -8,22 +8,7 @@ import 'package:intl/intl.dart';
 import 'package:self_evaluator/constants/colors.dart';
 import 'package:self_evaluator/constants/strings.dart';
 import 'package:self_evaluator/constants/app_routes.dart';
-
-class CategorySession {
-  final String category;
-  final int pendingCount;
-  final DateTime? lastActive;
-  final String? sessionId;
-  final bool isCompleted;
-
-  CategorySession({
-    required this.category,
-    this.pendingCount = 0,
-    this.lastActive,
-    this.sessionId,
-    this.isCompleted = false,
-  });
-}
+import 'package:self_evaluator/models/category_journey_model.dart';
 
 class ReflectionHomeScreen extends StatefulWidget {
   const ReflectionHomeScreen({super.key});
@@ -42,22 +27,22 @@ class _ReflectionHomeScreenState extends State<ReflectionHomeScreen>
   final supabase = Supabase.instance.client;
   late final String _userId = supabase.auth.currentUser?.id ?? user?.uid ?? 'anonymous';
 
-  // Categories aligned with your backend
+  // Categories aligned with backend MCQ system — each entry includes a color.
   final List<Map<String, dynamic>> _categories = [
-    {'name': 'Professional Life', 'icon': Icons.work_outline_rounded},
-    {'name': 'Intelligence (IQ)', 'icon': Icons.psychology_rounded},
-    {'name': 'Social Life', 'icon': Icons.group_rounded},
-    {'name': 'Emotional Self', 'icon': Icons.sentiment_satisfied_rounded},
-    {'name': 'Family Role', 'icon': Icons.family_restroom_rounded},
-    {'name': 'Relationships', 'icon': Icons.favorite_rounded},
-    {'name': 'Religious Self', 'icon': Icons.mosque_rounded},
-    {'name': 'Online Persona', 'icon': Icons.language_rounded},
-    {'name': 'Identity / Core Values', 'icon': Icons.self_improvement_rounded},
-    {'name': 'Sports / Fitness', 'icon': Icons.fitness_center_rounded},
-    {'name': 'Academic Life', 'icon': Icons.school_rounded},
+    {'name': 'Professional Life',     'icon': Icons.work_outline_rounded,       'color': const Color(0xFF7C6DFA)},
+    {'name': 'Intelligence (IQ)',     'icon': Icons.psychology_rounded,          'color': const Color(0xFF38D9C0)},
+    {'name': 'Social Life',           'icon': Icons.group_rounded,               'color': const Color(0xFF4FC3F7)},
+    {'name': 'Emotional Self',        'icon': Icons.sentiment_satisfied_rounded, 'color': const Color(0xFFFFB347)},
+    {'name': 'Family Role',           'icon': Icons.family_restroom_rounded,     'color': const Color(0xFFFF8A80)},
+    {'name': 'Relationships',         'icon': Icons.favorite_rounded,            'color': const Color(0xFFFF6090)},
+    {'name': 'Religious Self',        'icon': Icons.mosque_rounded,              'color': AppColors.accentGreen},
+    {'name': 'Online Persona',        'icon': Icons.language_rounded,            'color': const Color(0xFF80DEEA)},
+    {'name': 'Identity / Core Values','icon': Icons.self_improvement_rounded,    'color': const Color(0xFFCE93D8)},
+    {'name': 'Sports / Fitness',      'icon': Icons.fitness_center_rounded,      'color': const Color(0xFFEF9A9A)},
+    {'name': 'Academic Life',         'icon': Icons.school_rounded,              'color': const Color(0xFFA5D6A7)},
   ];
 
-  Map<String, CategorySession> _sessionStatus = {};
+  Map<String, CategoryJourney> _sessionStatus = {};
   bool _isLoading = true;
   late RealtimeChannel _channel;
 
@@ -88,31 +73,30 @@ class _ReflectionHomeScreenState extends State<ReflectionHomeScreen>
     setState(() => _isLoading = true);
 
     try {
-      final sessions = <String, CategorySession>{};
+      final sessions = <String, CategoryJourney>{};
 
-      // Query chat_history for each category
       for (final cat in _categories) {
         final categoryName = cat['name'] as String;
 
+        // Primary: query `journeys` table (matches backend schema)
         final response = await supabase
-            .from('chat_history')
+            .from('journeys')
             .select()
             .eq('user_id', _userId)
-            .eq('category_context', categoryName)
-            .order('happened_at', ascending: false)
+            .eq('category', categoryName)
+            .order('last_active_at', ascending: false)
             .limit(1);
 
         if (response.isNotEmpty) {
-          final latest = response.first;
-          sessions[categoryName] = CategorySession(
-            category: categoryName,
-            pendingCount: latest['pending_count'] as int? ?? 0,
-            lastActive: DateTime.parse(latest['happened_at']),
-            sessionId: latest['id'] as String?,
-            isCompleted: (latest['pending_count'] as int? ?? 0) == 0,
-          );
+          final row = response.first as Map<String, dynamic>;
+          sessions[categoryName] = CategoryJourney.fromBackend(categoryName, {
+            'id': row['id'],
+            'pending_questions': (row['pending_questions'] as List?)?.length ?? 0,
+            'cumulative_summary': row['cumulative_summary'],
+            'main_loopholes': row['main_loopholes'] ?? [],
+          });
         } else {
-          // Also check Firestore for legacy reflections
+          // Fallback: check Firestore for legacy reflections
           final firestoreQuery = await FirebaseFirestore.instance
               .collection('reflections')
               .where('userId', isEqualTo: user?.uid)
@@ -122,15 +106,13 @@ class _ReflectionHomeScreenState extends State<ReflectionHomeScreen>
               .get();
 
           if (firestoreQuery.docs.isNotEmpty) {
-            final doc = firestoreQuery.docs.first;
-            final data = doc.data();
-            final completedAt = (data['completedAt'] as Timestamp?)?.toDate();
-
-            sessions[categoryName] = CategorySession(
+            final data = firestoreQuery.docs.first.data();
+            final completedAt =
+                (data['completedAt'] as Timestamp?)?.toDate();
+            sessions[categoryName] = CategoryJourney(
               category: categoryName,
-              pendingCount: 0,
+              status: 'completed',
               lastActive: completedAt,
-              isCompleted: true,
             );
           }
         }
@@ -144,9 +126,7 @@ class _ReflectionHomeScreenState extends State<ReflectionHomeScreen>
       }
     } catch (e) {
       debugPrint('Error loading category statuses: $e');
-      if (mounted) {
-        setState(() => _isLoading = false);
-      }
+      if (mounted) setState(() => _isLoading = false);
     }
   }
 
@@ -169,7 +149,6 @@ class _ReflectionHomeScreenState extends State<ReflectionHomeScreen>
 
   void _startReflection(String category, {bool isContinuing = false}) {
     final session = _sessionStatus[category];
-
     Navigator.pushNamed(
       context,
       AppRoutes.reflectionQuestions,
@@ -177,27 +156,24 @@ class _ReflectionHomeScreenState extends State<ReflectionHomeScreen>
         'category': category,
         'isContinuing': isContinuing,
         'sessionId': session?.sessionId,
-        'isMCQMode': session?.pendingCount ?? 0 > 0,
+        'isMCQMode': (session?.pendingCount ?? 0) > 0,
       },
     );
   }
 
   String _getStatusText(String category) {
     final session = _sessionStatus[category];
-    if (session == null) return "Start journey";
-
+    if (session == null) return 'Start journey';
     if (session.pendingCount > 0) {
-      return "${session.pendingCount} question${session.pendingCount > 1 ? 's' : ''} pending";
+      return '${session.pendingCount} question${session.pendingCount > 1 ? 's' : ''} pending';
     }
-
     if (session.isCompleted && session.lastActive != null) {
       final diff = DateTime.now().difference(session.lastActive!);
-      if (diff.inDays == 0) return "Completed today";
-      if (diff.inDays == 1) return "Completed yesterday";
-      return "Last: ${DateFormat('MMM d').format(session.lastActive!)}";
+      if (diff.inDays == 0) return 'Completed today';
+      if (diff.inDays == 1) return 'Completed yesterday';
+      return 'Last: ${DateFormat('MMM d').format(session.lastActive!)}';
     }
-
-    return "Continue journey";
+    return 'Continue journey';
   }
 
   Color _getStatusColor(String category) {

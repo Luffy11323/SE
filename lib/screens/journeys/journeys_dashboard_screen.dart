@@ -4,26 +4,9 @@ import 'package:flutter/material.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:self_evaluator/constants/colors.dart';
 import 'package:intl/intl.dart';
+import 'package:self_evaluator/models/category_journey_model.dart';
 import 'package:self_evaluator/screens/self_eval/mcq_session_screen.dart';
 import 'package:self_evaluator/services/journey_service.dart';
-
-class CategoryJourney {
-  final String category;
-  final String status; // 'no_session', 'ongoing', 'completed'
-  final int pendingCount;
-  final DateTime? lastActive;
-  final String? sessionId;
-  final String? summary;
-
-  CategoryJourney({
-    required this.category,
-    required this.status,
-    this.pendingCount = 0,
-    this.lastActive,
-    this.sessionId,
-    this.summary,
-  });
-}
 
 class JourneysDashboardScreen extends StatefulWidget {
   const JourneysDashboardScreen({super.key});

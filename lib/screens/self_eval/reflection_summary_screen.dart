@@ -1,8 +1,6 @@
 // lib/screens/self_eval/reflection_summary_screen.dart
 
 import 'package:flutter/material.dart';
-import 'package:cloud_firestore/cloud_firestore.dart';
-import 'package:firebase_auth/firebase_auth.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:self_evaluator/constants/colors.dart';
 import 'package:self_evaluator/constants/app_routes.dart';
@@ -30,8 +28,8 @@ class ReflectionSummaryScreen extends StatefulWidget {
 class _ReflectionSummaryScreenState extends State<ReflectionSummaryScreen>
     with SingleTickerProviderStateMixin {
   final supabase = Supabase.instance.client;
-  late final String _userId = supabase.auth.currentUser?.id ?? 
-      FirebaseAuth.instance.currentUser?.uid ?? 'anonymous';
+  late final String _userId =
+      supabase.auth.currentUser?.id ?? 'anonymous';
 
   bool _isSaving = false;
   bool _isLoading = false;
@@ -79,22 +77,24 @@ class _ReflectionSummaryScreenState extends State<ReflectionSummaryScreen>
     setState(() => _isLoading = true);
 
     try {
-      // Get latest summary from chat_history
-      final response = await supabase
-          .from('chat_history')
-          .select()
+      // Read from journeys table (backend schema)
+      final row = await supabase
+          .from('journeys')
+          .select('cumulative_summary, main_loopholes, overall_avg_score')
           .eq('user_id', _userId)
-          .eq('category_context', widget.category ?? 'General')
-          .eq('message_type', 'bot')
-          .order('happened_at', ascending: false)
-          .limit(1);
+          .eq('category', widget.category ?? 'General')
+          .maybeSingle();
 
-      if (response.isNotEmpty) {
-        final latest = response.first;
+      if (row != null) {
+        final summary = row['cumulative_summary'];
         setState(() {
-          _cumulativeSummary = latest['cumulative_summary'] as String?;
-          _progressNote = latest['progress_note'] as String?;
-          _voiceAnswer = latest['voice_answer'] as String?;
+          _cumulativeSummary = summary is Map
+              ? summary['summary'] as String?
+              : summary as String?;
+          _progressNote = summary is Map
+              ? summary['progress_note'] as String?
+              : null;
+          _voiceAnswer = null; // journeys table doesn't store voice_answer
           _isLoading = false;
         });
       } else {
@@ -110,7 +110,7 @@ class _ReflectionSummaryScreenState extends State<ReflectionSummaryScreen>
     _channel = supabase.channel('summary_updates').onPostgresChanges(
       event: PostgresChangeEvent.all,
       schema: 'public',
-      table: 'chat_history',
+      table: 'journeys', // listen to journeys table
       filter: PostgresChangeFilter(
         type: PostgresChangeFilterType.eq,
         column: 'user_id',
@@ -118,14 +118,16 @@ class _ReflectionSummaryScreenState extends State<ReflectionSummaryScreen>
       ),
       callback: (payload) {
         if (!mounted) return;
-        
         final newRecord = payload.newRecord;
-        if (newRecord['category_context'] == widget.category &&
-            newRecord['message_type'] == 'bot') {
+        if (newRecord['category'] == widget.category) {
+          final summary = newRecord['cumulative_summary'];
           setState(() {
-            _cumulativeSummary = newRecord['cumulative_summary'] as String?;
-            _progressNote = newRecord['progress_note'] as String?;
-            _voiceAnswer = newRecord['voice_answer'] as String?;
+            _cumulativeSummary = summary is Map
+                ? summary['summary'] as String?
+                : summary as String?;
+            _progressNote = summary is Map
+                ? summary['progress_note'] as String?
+                : null;
           });
         }
       },
@@ -173,15 +175,13 @@ class _ReflectionSummaryScreenState extends State<ReflectionSummaryScreen>
 
     try {
       if (widget.isMCQMode) {
-        // MCQ mode - summary already saved by backend
-        // Just mark as completed in Firestore if needed
-        await FirebaseFirestore.instance.collection('reflections').add({
-          'userId': FirebaseAuth.instance.currentUser?.uid,
-          'category': widget.category,
-          'completedAt': Timestamp.now(),
-          'type': 'mcq_journey',
-          'summary': _cumulativeSummary,
-        });
+        // MCQ mode — mark journey completion in Supabase journeys table
+        await supabase.from('journeys').upsert({
+          'user_id': _userId,
+          'category': widget.category ?? 'General',
+          'is_completed': true,
+          'completed_at': DateTime.now().toUtc().toIso8601String(),
+        }, onConflict: 'user_id,category');
       } else {
         // Regular reflection mode
         final success = await _service.saveReflection(
