@@ -1,14 +1,7 @@
-// lib/screens/pool/anonymous_feedback_screen.dart
-// Engine 3 — Anonymous feedback submission form.
-// Shown when a respondent opens a share link (pool token).
-// Writes to Firestore feedbackPools/{poolId}/submissions — fully anonymous.
-// No raw answers are displayed back to the pool owner — only aggregates.
-
 import 'package:flutter/material.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:self_evaluator/constants/colors.dart';
 import 'package:self_evaluator/utils/haptic_feedback.dart';
-import 'package:vibration/vibration.dart';
 
 class AnonymousFeedbackScreen extends StatefulWidget {
   final String poolId;
@@ -120,7 +113,6 @@ class _AnonymousFeedbackScreenState extends State<AnonymousFeedbackScreen>
         // No user ID stored — fully anonymous
       });
 
-      Vibration.vibrate(pattern: [0, 100, 50, 100]);
       Haptic.success();
 
       if (mounted) setState(() => _submitted = true);
