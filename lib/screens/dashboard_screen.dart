@@ -8,7 +8,6 @@ import 'package:intl/intl.dart';
 
 import 'package:self_evaluator/constants/colors.dart';
 import 'package:self_evaluator/constants/app_routes.dart';
-import 'package:self_evaluator/screens/self_eval/reflection_home_screen.dart';
 import 'package:self_evaluator/screens/journeys/journeys_screen.dart';
 import 'package:self_evaluator/screens/chatbot/chatbot_screen.dart';
 import 'package:self_evaluator/screens/self_eval/reflection_history_screen.dart';
@@ -25,7 +24,6 @@ class _DashboardScreenState extends State<DashboardScreen>
     with TickerProviderStateMixin {
   int _selectedIndex = 0;
   String? _lastReflectionDate;
-  bool _religiousReminders = false;
   String _greeting = 'Assalamu Alaikum';
 
   late AnimationController _heroAnim;
@@ -89,7 +87,6 @@ class _DashboardScreenState extends State<DashboardScreen>
           _lastReflectionDate = lastDate != null
               ? DateFormat('MMM d, yyyy').format(lastDate.toDate())
               : null;
-          _religiousReminders = data['religiousRemindersEnabled'] ?? false;
         });
       }
     } catch (_) {}
@@ -156,17 +153,16 @@ class _DashboardScreenState extends State<DashboardScreen>
           ),
         ),
 
-        // ── Muhasabah Pool teaser (Engine 3)
+        // ── Muhasabah Pool (Engine 3)
         SliverToBoxAdapter(
           child: FadeTransition(
             opacity: _fadeAnim,
             child: _buildEngineTeaser(
               title: 'Muhasabah Pool',
-              subtitle: 'Anonymous peer reflection — coming soon',
+              subtitle: 'Collect anonymous peer reflection from people you trust',
               icon: Icons.group_rounded,
               accentColor: const Color(0xFF38D9C0),
-              onTap: null,
-              isLocked: true,
+              onTap: () => Navigator.pushNamed(context, AppRoutes.poolsHome),
             ),
           ),
         ),
@@ -290,10 +286,10 @@ class _DashboardScreenState extends State<DashboardScreen>
         'onTap': () => setState(() => _selectedIndex = 2),
       },
       {
-        'icon': Icons.settings_rounded,
-        'label': 'Settings',
-        'color': AppColors.textLight.withValues(alpha: 0.7),
-        'onTap': () => setState(() => _selectedIndex = 4),
+        'icon': Icons.group_rounded,
+        'label': 'Pool',
+        'color': const Color(0xFF38D9C0),
+        'onTap': () => Navigator.pushNamed(context, AppRoutes.poolsHome),
       },
     ];
 
@@ -342,7 +338,11 @@ class _DashboardScreenState extends State<DashboardScreen>
     return Padding(
       padding: const EdgeInsets.fromLTRB(24, 24, 24, 0),
       child: GestureDetector(
-        onTap: () => Navigator.pushNamed(context, AppRoutes.reflectionHome),
+        onTap: () => Navigator.pushNamed(
+          context,
+          AppRoutes.chatbot,
+          arguments: {'category': 'General'},
+        ),
         child: Container(
           padding: const EdgeInsets.all(24),
           decoration: BoxDecoration(
