@@ -1,14 +1,51 @@
 // lib/screens/self_eval/mcq_session_screen.dart
+// Engine 2 — Life Category Deep-Dive MCQ Session
+// Calls POST /chat to start journey and submit batched answers.
+// Reads MCQs from the response (current_mcqs) — NO direct Supabase reads during session.
 
 import 'package:flutter/material.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:self_evaluator/constants/colors.dart';
-import 'package:self_evaluator/models/mcq_question_model.dart';
-import 'package:self_evaluator/services/journey_service.dart';
+import 'package:self_evaluator/constants/app_routes.dart';
 import 'package:self_evaluator/utils/haptic_feedback.dart';
 import 'package:http/http.dart' as http;
 import 'dart:convert';
 
+// ─── local model for a single MCQ as returned by /chat ────────────────────────
+class _MCQ {
+  final String id;
+  final String question;
+  final List<String> options;
+  int? selectedIndex; // null = unanswered
+
+  _MCQ({required this.id, required this.question, required this.options});
+
+  factory _MCQ.fromMap(Map<String, dynamic> m) => _MCQ(
+        id: m['id'] as String? ?? m['question_num']?.toString() ?? '',
+        question: m['question'] as String? ?? '',
+        options: List<String>.from(
+          m['options'] as List? ??
+              ['Always', 'Often', 'Sometimes', 'Rarely', 'Never'],
+        ),
+      );
+
+  // Score map aligned with backend SCORE_MAP
+  static const _scoreMap = {
+    'Always': 5,
+    'Often': 4,
+    'Sometimes': 3,
+    'Rarely': 2,
+    'Never': 1,
+  };
+
+  Map<String, dynamic> toAnswer(int questionNum) => {
+        'question_num': questionNum,
+        'answer': options[selectedIndex!],
+        'score': _scoreMap[options[selectedIndex!]] ?? 3,
+      };
+}
+
+// ─── Screen ────────────────────────────────────────────────────────────────────
 class MCQSessionScreen extends StatefulWidget {
   final String category;
   final bool isNewSession;
@@ -26,357 +63,630 @@ class MCQSessionScreen extends StatefulWidget {
 }
 
 class _MCQSessionScreenState extends State<MCQSessionScreen>
-    with SingleTickerProviderStateMixin {
-  final supabase = Supabase.instance.client;
-  final _journeyService = JourneyService();
-  late final String _userId = supabase.auth.currentUser?.id ?? 'anonymous';
+    with TickerProviderStateMixin {
+  static const _baseUrl = 'https://frnklnwrld-Me.hf.space';
 
-  List<MCQQuestion> _questions = [];
+  final supabase = Supabase.instance.client;
+  late final String _userId =
+      supabase.auth.currentUser?.id ?? 'anonymous';
+
+  // Session state
+  List<_MCQ> _mcqs = [];
   int _currentIndex = 0;
-  final Map<String, String> _answers = {}; // question_id -> selected_answer
-  
   bool _isLoading = true;
   bool _isSubmitting = false;
-  
-  // Session state
-  String? _voiceAnswer;
-  String? _cumulativeSummary;
+  String _statusLabel = '';
+  String _voiceAnswer = '';
   String? _progressNote;
-  int _totalQuestions = 0;
+  bool _sessionComplete = false;
 
-  late AnimationController _animController;
+  // All answered MCQs across batches (for the summary screen)
+  final List<Map<String, dynamic>> _allAnswers = [];
+
+  // Animations
+  late AnimationController _cardCtrl;
+  late AnimationController _fadeCtrl;
+  late Animation<double> _cardFade;
+  late Animation<Offset> _cardSlide;
   late Animation<double> _fadeAnim;
-  late Animation<double> _slideAnim;
-  late RealtimeChannel _channel;
+
+  // Selected option highlight state (resets per question)
+  int? _pendingSelection;
 
   @override
   void initState() {
     super.initState();
-    
-    _animController = AnimationController(
-      vsync: this,
-      duration: const Duration(milliseconds: 600),
-    );
 
-    _fadeAnim = Tween<double>(begin: 0.0, end: 1.0).animate(
-      CurvedAnimation(parent: _animController, curve: Curves.easeOut),
-    );
+    _cardCtrl = AnimationController(
+        vsync: this, duration: const Duration(milliseconds: 500));
+    _fadeCtrl = AnimationController(
+        vsync: this, duration: const Duration(milliseconds: 800));
 
-    _slideAnim = Tween<double>(begin: 20.0, end: 0.0).animate(
-      CurvedAnimation(parent: _animController, curve: Curves.easeOut),
-    );
+    _cardFade =
+        CurvedAnimation(parent: _cardCtrl, curve: Curves.easeOutCubic);
+    _cardSlide = Tween<Offset>(begin: const Offset(0, 0.06), end: Offset.zero)
+        .animate(CurvedAnimation(parent: _cardCtrl, curve: Curves.easeOutCubic));
+    _fadeAnim =
+        CurvedAnimation(parent: _fadeCtrl, curve: Curves.easeOutCubic);
 
-    if (widget.isNewSession) {
-      _startNewSession();
-    } else {
-      _loadPendingQuestions();
-    }
-
-    _setupRealtime();
-  }
-
-  Future<void> _startNewSession() async {
-    setState(() => _isLoading = true);
-
-    try {
-      // TODO(engine-2): Call POST /chat with 'start journey' trigger instead of
-      // inserting directly into chat_history. The backend will generate MCQs and
-      // write them to the `journeys` table.
-      // For now, attempt to load any existing pending questions.
-      await _loadPendingQuestions();
-    } catch (e) {
-      debugPrint('Error starting session: $e');
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Failed to start session: $e')),
-        );
-        setState(() => _isLoading = false);
-      }
-    }
-  }
-
-  Future<void> _loadPendingQuestions() async {
-    setState(() => _isLoading = true);
-
-    try {
-      final questions = await _journeyService.getPendingQuestions(_userId, widget.category);
-      
-      if (mounted) {
-        setState(() {
-          _questions = questions;
-          _totalQuestions = questions.length;
-          _isLoading = false;
-        });
-
-        if (questions.isEmpty) {
-          // No pending questions, load summary
-          await _loadSummary();
-        } else {
-          _animController.forward();
-        }
-      }
-    } catch (e) {
-      debugPrint('Error loading questions: $e');
-      if (mounted) {
-        setState(() => _isLoading = false);
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Failed to load questions: $e')),
-        );
-      }
-    }
-  }
-
-  Future<void> _loadSummary() async {
-    try {
-      final summary = await _journeyService.getCumulativeSummary(_userId, widget.category);
-      
-      if (mounted) {
-        setState(() {
-          _cumulativeSummary = summary['cumulative_summary'];
-          _progressNote = summary['progress_note'];
-          _voiceAnswer = summary['voice_answer'];
-        });
-      }
-    } catch (e) {
-      debugPrint('Error loading summary: $e');
-    }
-  }
-
-  void _setupRealtime() {
-    _channel = supabase.channel('mcq_session_${widget.category}').onPostgresChanges(
-      event: PostgresChangeEvent.all,
-      schema: 'public',
-      table: 'journeys', // listen to journeys table, not chat_history
-      filter: PostgresChangeFilter(
-        type: PostgresChangeFilterType.eq,
-        column: 'user_id',
-        value: _userId,
-      ),
-      callback: (payload) {
-        if (!mounted) return;
-
-        final newRecord = payload.newRecord;
-        if (newRecord['category'] == widget.category) {
-          setState(() {
-            _cumulativeSummary =
-                (newRecord['cumulative_summary'] as Map?)?['progress_note']
-                    as String?;
-            _progressNote =
-                (newRecord['cumulative_summary'] as Map?)?['progress_note']
-                    as String?;
-          });
-        }
-      },
-    ).subscribe();
-  }
-
-
-  Future<void> _submitAnswer(String answer) async {
-    if (_isSubmitting) return;
-
-    setState(() => _isSubmitting = true);
-    Haptic.selection();
-
-    try {
-      final currentQuestion = _questions[_currentIndex];
-      
-      // Save answer
-      _answers[currentQuestion.id] = answer;
-
-      // Submit to backend via chat_history
-      await supabase.from('chat_history').insert({
-        'user_id': _userId,
-        'message_type': 'user',
-        'content': answer,
-        'category_context': widget.category,
-      });
-
-      // Save partial progress
-      await _journeyService.savePartialAnswers(
-        _userId,
-        widget.category,
-        _answers,
-        _currentIndex,
-      );
-
-      // Wait for backend response
-      await Future.delayed(const Duration(milliseconds: 800));
-
-      // Move to next question or finish
-      if (_currentIndex < _questions.length - 1) {
-        setState(() {
-          _currentIndex++;
-          _isSubmitting = false;
-        });
-        _animController.reset();
-        _animController.forward();
-      } else {
-        // All questions answered
-        setState(() => _isSubmitting = false);
-        await _loadSummary();
-        _showCompletionDialog();
-      }
-    } catch (e) {
-      debugPrint('Error submitting answer: $e');
-      if (mounted) {
-        setState(() => _isSubmitting = false);
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Failed to submit answer: $e')),
-        );
-      }
-    }
-  }
-
-  void _showCompletionDialog() {
-    showDialog(
-      context: context,
-      barrierDismissible: false,
-      builder: (context) => AlertDialog(
-        backgroundColor: AppColors.cardBackground,
-        title: Row(
-          children: [
-            Icon(Icons.celebration, color: AppColors.accentGreen),
-            SizedBox(width: 12),
-            Text(
-              'Journey Complete!',
-              style: TextStyle(color: AppColors.textLight),
-            ),
-          ],
-        ),
-        content: Text(
-          'You\'ve completed all questions for ${widget.category}. Your insights are being generated.',
-          style: TextStyle(color: AppColors.textLight.withValues(alpha: 0.8)),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () {
-              Navigator.pop(context); // Close dialog
-              Navigator.pop(context); // Return to dashboard
-            },
-            child: Text('View Summary', style: TextStyle(color: AppColors.accentGreen)),
-          ),
-        ],
-      ),
-    );
-  }
-
-  Future<void> _resetSession() async {
-    final confirmed = await showDialog<bool>(
-      context: context,
-      builder: (context) => AlertDialog(
-        backgroundColor: AppColors.cardBackground,
-        title: Text('Reset Journey?', style: TextStyle(color: AppColors.textLight)),
-        content: Text(
-          'This will clear all progress and start fresh.',
-          style: TextStyle(color: AppColors.textLight.withValues(alpha: 0.8)),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(context, false),
-            child: Text('Cancel', style: TextStyle(color: AppColors.textLight)),
-          ),
-          TextButton(
-            onPressed: () => Navigator.pop(context, true),
-            child: Text('Reset', style: TextStyle(color: Colors.red)),
-          ),
-        ],
-      ),
-    );
-
-    if (confirmed == true) {
-      try {
-        await _journeyService.resetJourney(_userId, widget.category);
-        if (mounted) {
-          Navigator.pop(context);
-        }
-      } catch (e) {
-        if (mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(content: Text('Failed to reset: $e')),
-          );
-        }
-      }
-    }
+    _startSession();
   }
 
   @override
   void dispose() {
-    _animController.dispose();
-    _channel.unsubscribe();
+    _cardCtrl.dispose();
+    _fadeCtrl.dispose();
     super.dispose();
   }
+
+  // ─── API ──────────────────────────────────────────────────────────────────
+
+  Future<void> _startSession() async {
+    setState(() {
+      _isLoading = true;
+      _statusLabel = 'Preparing your journey...';
+    });
+
+    try {
+      final res = await http.post(
+        Uri.parse('$_baseUrl/chat'),
+        headers: {'Content-Type': 'application/json'},
+        body: jsonEncode({
+          'message': 'start journey',
+          'user_id': _userId,
+          'category': widget.category,
+        }),
+      ).timeout(const Duration(seconds: 30));
+
+      if (!mounted) return;
+
+      if (res.statusCode == 200) {
+        final data = jsonDecode(res.body) as Map<String, dynamic>;
+        _handleResponse(data);
+      } else {
+        _showError('Could not start session (${res.statusCode})');
+      }
+    } catch (e) {
+      debugPrint('Start session error: $e');
+      if (mounted) _showError('Connection failed. Check your network.');
+    }
+  }
+
+  Future<void> _submitBatch() async {
+    // Build answers list for all answered MCQs in this batch
+    final answers = <Map<String, dynamic>>[];
+    for (int i = 0; i < _mcqs.length; i++) {
+      final mcq = _mcqs[i];
+      if (mcq.selectedIndex != null) {
+        answers.add(mcq.toAnswer(i + 1 + _allAnswers.length));
+      }
+    }
+
+    if (answers.isEmpty) return;
+
+    setState(() {
+      _isSubmitting = true;
+      _statusLabel = 'Processing your answers...';
+    });
+
+    Haptic.success();
+
+    try {
+      final res = await http.post(
+        Uri.parse('$_baseUrl/chat'),
+        headers: {'Content-Type': 'application/json'},
+        body: jsonEncode({
+          'message': 'submitting answers',
+          'user_id': _userId,
+          'category': widget.category,
+          'answers': answers,
+        }),
+      ).timeout(const Duration(seconds: 30));
+
+      if (!mounted) return;
+
+      if (res.statusCode == 200) {
+        final data = jsonDecode(res.body) as Map<String, dynamic>;
+        _allAnswers.addAll(answers);
+        _handleResponse(data);
+      } else {
+        setState(() => _isSubmitting = false);
+        _showError('Submission failed (${res.statusCode})');
+      }
+    } catch (e) {
+      debugPrint('Submit error: $e');
+      if (mounted) {
+        setState(() => _isSubmitting = false);
+        _showError('Connection failed. Please try again.');
+      }
+    }
+  }
+
+  void _handleResponse(Map<String, dynamic> data) {
+    final status = data['status'] as String? ?? '';
+    final rawMcqs =
+        (data['current_mcqs'] as List?)?.cast<Map<String, dynamic>>() ?? [];
+    final mcqs = rawMcqs.map(_MCQ.fromMap).toList();
+
+    setState(() {
+      _isLoading = false;
+      _isSubmitting = false;
+      _voiceAnswer = data['voice_answer'] as String? ?? '';
+      _progressNote =
+          (data['cumulative_summary'] as Map?)?['progress_note'] as String?;
+      _cumulativeSummary = data['cumulative_summary'] as Map<String, dynamic>?;
+
+      if (status == 'session_complete') {
+        _sessionComplete = true;
+        _mcqs = [];
+      } else {
+        _sessionComplete = false;
+        _mcqs = mcqs;
+        _currentIndex = 0;
+        _pendingSelection = null;
+      }
+    });
+
+    _cardCtrl.forward(from: 0);
+    _fadeCtrl.forward(from: 0);
+
+    if (_sessionComplete) {
+      Future.delayed(const Duration(milliseconds: 400), _goToSummary);
+    }
+  }
+
+  void _selectOption(int optionIndex) {
+    if (_isSubmitting) return;
+    Haptic.selection();
+
+    setState(() {
+      _mcqs[_currentIndex].selectedIndex = optionIndex;
+      _pendingSelection = optionIndex;
+    });
+
+    // Auto-advance after a brief visual confirmation delay
+    Future.delayed(const Duration(milliseconds: 380), () {
+      if (!mounted) return;
+      if (_currentIndex < _mcqs.length - 1) {
+        setState(() {
+          _currentIndex++;
+          _pendingSelection = null;
+        });
+        _cardCtrl.forward(from: 0);
+      } else {
+        // All questions in this batch answered — submit
+        _submitBatch();
+      }
+    });
+  }
+
+  void _goToSummary() {
+    if (!mounted) return;
+    Navigator.pushReplacementNamed(
+      context,
+      AppRoutes.reflectionSummary,
+      arguments: {
+        'answers': Map.fromEntries(
+          _allAnswers.asMap().entries.map(
+                (e) => MapEntry('Q${e.key + 1}', e.value['score'] as int),
+              ),
+        ),
+        'startedAt': DateTime.now(),
+        'category': widget.category,
+        'isMCQMode': true,
+      },
+    );
+  }
+
+  void _showError(String msg) {
+    if (!mounted) return;
+    setState(() => _isLoading = false);
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+      content: Text(msg),
+      backgroundColor: Colors.redAccent,
+      action: SnackBarAction(
+        label: 'Retry',
+        textColor: AppColors.accentGreen,
+        onPressed: _startSession,
+      ),
+    ));
+  }
+
+  // ─── Build ────────────────────────────────────────────────────────────────
 
   @override
   Widget build(BuildContext context) {
     return Scaffold(
       backgroundColor: AppColors.primaryDark,
-      appBar: AppBar(
-        backgroundColor: Colors.transparent,
-        elevation: 0,
-        leading: IconButton(
-          icon: Icon(Icons.arrow_back, color: AppColors.textLight),
-          onPressed: () => Navigator.pop(context),
-        ),
-        title: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
+      body: SafeArea(
+        child: Column(
           children: [
-            Text(
-              widget.category,
-              style: TextStyle(color: AppColors.textLight, fontSize: 18),
-            ),
-            if (_totalQuestions > 0)
-              Text(
-                'Question ${_currentIndex + 1} of $_totalQuestions',
-                style: TextStyle(
-                  color: AppColors.textLight.withValues(alpha: 0.6),
-                  fontSize: 12,
-                ),
-              ),
+            _buildTopBar(),
+            if (!_isLoading && _mcqs.isNotEmpty) _buildProgressBar(),
+            Expanded(child: _buildBody()),
           ],
         ),
-        actions: [
-          PopupMenuButton<String>(
-            icon: Icon(Icons.more_vert, color: AppColors.textLight),
-            onSelected: (value) {
-              if (value == 'reset') {
-                _resetSession();
-              }
-            },
-            itemBuilder: (context) => [
-              PopupMenuItem(
-                value: 'reset',
-                child: Row(
-                  children: [
-                    Icon(Icons.refresh, size: 20, color: Colors.red),
-                    SizedBox(width: 8),
-                    Text('Reset Journey'),
-                  ],
-                ),
-              ),
-            ],
-          ),
-        ],
       ),
-      body: _isLoading
-          ? _buildLoadingState()
-          : _questions.isEmpty
-              ? _buildSummaryView()
-              : _buildQuestionView(),
     );
   }
 
-  Widget _buildLoadingState() {
+  Widget _buildTopBar() {
+    final answeredCount = _allAnswers.length + _currentIndex;
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(8, 8, 16, 0),
+      child: Row(
+        children: [
+          IconButton(
+            icon: const Icon(Icons.arrow_back_ios_new_rounded,
+                color: AppColors.textLight, size: 20),
+            onPressed: () => Navigator.pop(context),
+          ),
+          const SizedBox(width: 4),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  widget.category,
+                  style: const TextStyle(
+                    color: AppColors.textLight,
+                    fontSize: 17,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+                if (!_isLoading && _mcqs.isNotEmpty)
+                  Text(
+                    'Q${_currentIndex + 1} of ${_mcqs.length}  •  $answeredCount done total',
+                    style: TextStyle(
+                      color: AppColors.textLight.withValues(alpha: 0.5),
+                      fontSize: 12,
+                    ),
+                  ),
+              ],
+            ),
+          ),
+          // Category colour dot
+          Container(
+            width: 10,
+            height: 10,
+            decoration: BoxDecoration(
+              color: AppColors.accentGreen,
+              shape: BoxShape.circle,
+              boxShadow: [
+                BoxShadow(
+                  color: AppColors.accentGreen.withValues(alpha: 0.5),
+                  blurRadius: 6,
+                )
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildProgressBar() {
+    final total = _mcqs.length;
+    final done = _currentIndex;
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(24, 12, 24, 0),
+      child: ClipRRect(
+        borderRadius: BorderRadius.circular(10),
+        child: LinearProgressIndicator(
+          value: total > 0 ? done / total : 0,
+          minHeight: 6,
+          backgroundColor: AppColors.cardBackground,
+          valueColor:
+              const AlwaysStoppedAnimation<Color>(AppColors.accentGreen),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildBody() {
+    if (_isLoading) return _buildLoading();
+    if (_isSubmitting) return _buildSubmitting();
+    if (_sessionComplete) return _buildCompletionSplash();
+    if (_mcqs.isEmpty) return _buildNoQuestions();
+    return _buildQuestion(_mcqs[_currentIndex]);
+  }
+
+  Widget _buildLoading() {
     return Center(
       child: Column(
         mainAxisAlignment: MainAxisAlignment.center,
         children: [
-          CircularProgressIndicator(color: AppColors.accentGreen),
-          SizedBox(height: 24),
+          SizedBox(
+            width: 56,
+            height: 56,
+            child: CircularProgressIndicator(
+              color: AppColors.accentGreen,
+              strokeWidth: 3,
+            ),
+          ),
+          const SizedBox(height: 24),
           Text(
-            widget.isNewSession
-                ? 'Generating your personalized questions...'
-                : 'Loading your journey...',
-            style: TextStyle(color: AppColors.textLight, fontSize: 16),
+            _statusLabel.isEmpty
+                ? 'Generating your questions...'
+                : _statusLabel,
+            style: TextStyle(
+              color: AppColors.textLight.withValues(alpha: 0.8),
+              fontSize: 16,
+            ),
+            textAlign: TextAlign.center,
+          ),
+          const SizedBox(height: 8),
+          Text(
+            'Engine 2 · ${widget.category}',
+            style: TextStyle(
+              color: AppColors.accentGreen.withValues(alpha: 0.7),
+              fontSize: 13,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildSubmitting() {
+    return Center(
+      child: Column(
+        mainAxisAlignment: MainAxisAlignment.center,
+        children: [
+          Icon(Icons.auto_awesome_rounded,
+              color: AppColors.accentGreen, size: 48),
+          const SizedBox(height: 20),
+          Text(
+            'Saving your answers...',
+            style: TextStyle(
+              color: AppColors.textLight,
+              fontSize: 18,
+              fontWeight: FontWeight.w600,
+            ),
+          ),
+          const SizedBox(height: 8),
+          if (_progressNote != null)
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 40),
+              child: Text(
+                _progressNote!,
+                style: TextStyle(
+                  color: AppColors.textLight.withValues(alpha: 0.6),
+                  fontSize: 13,
+                  fontStyle: FontStyle.italic,
+                ),
+                textAlign: TextAlign.center,
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildCompletionSplash() {
+    return FadeTransition(
+      opacity: _fadeAnim,
+      child: Center(
+        child: Padding(
+          padding: const EdgeInsets.all(40),
+          child: Column(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              Container(
+                width: 96,
+                height: 96,
+                decoration: BoxDecoration(
+                  color: AppColors.accentGreen.withValues(alpha: 0.15),
+                  shape: BoxShape.circle,
+                ),
+                child: const Icon(Icons.check_rounded,
+                    color: AppColors.accentGreen, size: 52),
+              ),
+              const SizedBox(height: 28),
+              const Text(
+                'Session Complete!',
+                style: TextStyle(
+                  color: AppColors.textLight,
+                  fontSize: 26,
+                  fontWeight: FontWeight.w800,
+                ),
+                textAlign: TextAlign.center,
+              ),
+              const SizedBox(height: 12),
+              Text(
+                _voiceAnswer.isNotEmpty
+                    ? _voiceAnswer
+                    : 'Alhamdulillah, your ${widget.category} journey is recorded.',
+                style: TextStyle(
+                  color: AppColors.textLight.withValues(alpha: 0.75),
+                  fontSize: 15,
+                  height: 1.5,
+                ),
+                textAlign: TextAlign.center,
+              ),
+              const SizedBox(height: 32),
+              Text(
+                'Taking you to your summary...',
+                style: TextStyle(
+                  color: AppColors.accentGreen.withValues(alpha: 0.7),
+                  fontSize: 13,
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildNoQuestions() {
+    return Center(
+      child: Padding(
+        padding: const EdgeInsets.all(40),
+        child: Column(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            Icon(Icons.psychology_rounded,
+                color: AppColors.accentGreen, size: 56),
+            const SizedBox(height: 24),
+            const Text(
+              'No questions yet',
+              style: TextStyle(
+                  color: AppColors.textLight,
+                  fontSize: 20,
+                  fontWeight: FontWeight.w700),
+            ),
+            const SizedBox(height: 12),
+            Text(
+              'The AI is generating personalised questions for ${widget.category}.',
+              style: TextStyle(
+                  color: AppColors.textLight.withValues(alpha: 0.6),
+                  fontSize: 14),
+              textAlign: TextAlign.center,
+            ),
+            const SizedBox(height: 32),
+            ElevatedButton.icon(
+              onPressed: _startSession,
+              style: ElevatedButton.styleFrom(
+                backgroundColor: AppColors.accentGreen,
+                foregroundColor: AppColors.primaryDark,
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 28, vertical: 14),
+                shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(14)),
+              ),
+              icon: const Icon(Icons.refresh_rounded),
+              label: const Text('Try Again',
+                  style: TextStyle(fontWeight: FontWeight.w700)),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildQuestion(_MCQ mcq) {
+    return FadeTransition(
+      opacity: _cardFade,
+      child: SlideTransition(
+        position: _cardSlide,
+        child: SingleChildScrollView(
+          physics: const BouncingScrollPhysics(),
+          padding: const EdgeInsets.fromLTRB(20, 20, 20, 40),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              // ── AI voice hint (if present) ─────────────────────────────
+              if (_voiceAnswer.isNotEmpty && _allAnswers.isEmpty)
+                _buildVoiceHint(),
+
+              const SizedBox(height: 16),
+
+              // ── Question card ──────────────────────────────────────────
+              _buildQuestionCard(mcq),
+
+              const SizedBox(height: 24),
+
+              // ── Option buttons ─────────────────────────────────────────
+              ...mcq.options.asMap().entries.map(
+                    (e) => Padding(
+                      padding: const EdgeInsets.only(bottom: 10),
+                      child: _buildOptionTile(mcq, e.key, e.value),
+                    ),
+                  ),
+
+              // ── Progress note ──────────────────────────────────────────
+              if (_progressNote != null) ...[
+                const SizedBox(height: 16),
+                _buildProgressNote(),
+              ],
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildVoiceHint() {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+      decoration: BoxDecoration(
+        color: AppColors.accentGreen.withValues(alpha: 0.08),
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(
+            color: AppColors.accentGreen.withValues(alpha: 0.2), width: 1),
+      ),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Icon(Icons.auto_awesome_rounded,
+              color: AppColors.accentGreen, size: 18),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Text(
+              _voiceAnswer,
+              style: TextStyle(
+                color: AppColors.textLight.withValues(alpha: 0.8),
+                fontSize: 13,
+                height: 1.5,
+                fontStyle: FontStyle.italic,
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildQuestionCard(_MCQ mcq) {
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.all(24),
+      decoration: BoxDecoration(
+        color: AppColors.cardBackground.withValues(alpha: 0.65),
+        borderRadius: BorderRadius.circular(24),
+        border: Border.all(
+          color: AppColors.accentGreen.withValues(alpha: 0.25),
+          width: 1.5,
+        ),
+        boxShadow: [
+          BoxShadow(
+            color: AppColors.accentGreen.withValues(alpha: 0.06),
+            blurRadius: 20,
+            offset: const Offset(0, 8),
+          ),
+        ],
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.center,
+        children: [
+          // Badge
+          Container(
+            padding:
+                const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+            decoration: BoxDecoration(
+              color: AppColors.accentGreen.withValues(alpha: 0.12),
+              borderRadius: BorderRadius.circular(20),
+            ),
+            child: Text(
+              'Q ${_currentIndex + 1}  ·  ${widget.category}',
+              style: TextStyle(
+                color: AppColors.accentGreen,
+                fontSize: 11,
+                fontWeight: FontWeight.w700,
+                letterSpacing: 0.5,
+              ),
+            ),
+          ),
+          const SizedBox(height: 18),
+          Text(
+            mcq.question,
+            style: const TextStyle(
+              color: AppColors.textLight,
+              fontSize: 18,
+              fontWeight: FontWeight.w600,
+              height: 1.55,
+            ),
             textAlign: TextAlign.center,
           ),
         ],
@@ -384,332 +694,125 @@ class _MCQSessionScreenState extends State<MCQSessionScreen>
     );
   }
 
-  Widget _buildQuestionView() {
-    final question = _questions[_currentIndex];
-    final progress = (_currentIndex + 1) / _totalQuestions;
+  Widget _buildOptionTile(_MCQ mcq, int index, String label) {
+    final isSelected = mcq.selectedIndex == index;
+    final isPending = _pendingSelection == index;
 
-    return SafeArea(
-      child: Column(
-        children: [
-          // Progress bar
-          Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 16),
-            child: ClipRRect(
-              borderRadius: BorderRadius.circular(8),
-              child: LinearProgressIndicator(
-                value: progress,
-                backgroundColor: AppColors.cardBackground,
-                color: AppColors.accentGreen,
-                minHeight: 8,
-              ),
-            ),
-          ),
+    // Colour gradient based on option position (frequency scale)
+    final optionColors = [
+      const Color(0xFF00FF80), // Always — vivid green
+      const Color(0xFF7BFF9A), // Often — light green
+      const Color(0xFFFFB347), // Sometimes — amber
+      const Color(0xFFFF8A80), // Rarely — coral
+      const Color(0xFFEF5350), // Never — red
+    ];
+    final accent =
+        index < optionColors.length ? optionColors[index] : AppColors.accentGreen;
 
-          Expanded(
-            child: SingleChildScrollView(
-              padding: const EdgeInsets.all(24),
-              child: FadeTransition(
-                opacity: _fadeAnim,
-                child: AnimatedBuilder(
-                  animation: _slideAnim,
-                  builder: (context, child) {
-                    return Transform.translate(
-                      offset: Offset(0, _slideAnim.value),
-                      child: child,
-                    );
-                  },
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: [
-                      // Question
-                      Container(
-                        padding: const EdgeInsets.all(24),
-                        decoration: BoxDecoration(
-                          color: AppColors.cardBackground.withValues(alpha: 0.6),
-                          borderRadius: BorderRadius.circular(20),
-                          border: Border.all(
-                            color: AppColors.accentGreen.withValues(alpha: 0.3),
-                          ),
-                        ),
-                        child: Text(
-                          question.question,
-                          style: TextStyle(
-                            color: AppColors.textLight,
-                            fontSize: 20,
-                            height: 1.5,
-                            fontWeight: FontWeight.w500,
-                          ),
-                          textAlign: TextAlign.center,
-                        ),
-                      ),
-
-                      const SizedBox(height: 32),
-
-                      // Options
-                      if (_isSubmitting)
-                        Center(
-                          child: Padding(
-                            padding: const EdgeInsets.all(32),
-                            child: CircularProgressIndicator(color: AppColors.accentGreen),
-                          ),
-                        )
-                      else
-                        ...question.options.asMap().entries.map((entry) {
-                          final index = entry.key;
-                          final option = entry.value;
-                          
-                          return Padding(
-                            padding: const EdgeInsets.only(bottom: 12),
-                            child: _buildOptionButton(option, index),
-                          );
-                        }),
-
-                      const SizedBox(height: 24),
-
-                      // Progress indicator
-                      if (_voiceAnswer != null || _progressNote != null)
-                        Container(
-                          padding: const EdgeInsets.all(16),
-                          decoration: BoxDecoration(
-                            color: AppColors.accentGreen.withValues(alpha: 0.1),
-                            borderRadius: BorderRadius.circular(16),
-                          ),
-                          child: Column(
-                            children: [
-                              if (_progressNote != null) ...[
-                                Row(
-                                  children: [
-                                    Icon(Icons.lightbulb_outline, color: Colors.amber, size: 20),
-                                    SizedBox(width: 8),
-                                    Expanded(
-                                      child: Text(
-                                        _progressNote!,
-                                        style: TextStyle(
-                                          color: AppColors.textLight.withValues(alpha: 0.8),
-                                          fontSize: 13,
-                                          fontStyle: FontStyle.italic,
-                                        ),
-                                      ),
-                                    ),
-                                  ],
-                                ),
-                              ],
-                            ],
-                          ),
-                        ),
-                    ],
-                  ),
-                ),
-              ),
-            ),
-          ),
-        ],
+    return AnimatedContainer(
+      duration: const Duration(milliseconds: 200),
+      curve: Curves.easeOut,
+      decoration: BoxDecoration(
+        color: isSelected || isPending
+            ? accent.withValues(alpha: 0.18)
+            : AppColors.cardBackground.withValues(alpha: 0.45),
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(
+          color: isSelected || isPending
+              ? accent.withValues(alpha: 0.7)
+              : AppColors.cardBackground.withValues(alpha: 0.6),
+          width: isSelected || isPending ? 1.8 : 1.2,
+        ),
       ),
-    );
-  }
-
-  Widget _buildOptionButton(String option, int index) {
-    final letters = ['A', 'B', 'C', 'D', 'E'];
-    final letter = index < letters.length ? letters[index] : '';
-
-    return GestureDetector(
-      onTap: () => _submitAnswer(option),
-      child: Container(
-        padding: const EdgeInsets.all(18),
-        decoration: BoxDecoration(
-          color: AppColors.cardBackground.withValues(alpha: 0.5),
+      child: Material(
+        color: Colors.transparent,
+        child: InkWell(
           borderRadius: BorderRadius.circular(16),
-          border: Border.all(
-            color: AppColors.accentGreen.withValues(alpha: 0.3),
-            width: 1.5,
-          ),
-        ),
-        child: Row(
-          children: [
-            Container(
-              width: 32,
-              height: 32,
-              decoration: BoxDecoration(
-                color: AppColors.accentGreen.withValues(alpha: 0.2),
-                shape: BoxShape.circle,
-              ),
-              child: Center(
-                child: Text(
-                  letter,
-                  style: TextStyle(
-                    color: AppColors.accentGreen,
-                    fontWeight: FontWeight.bold,
-                  ),
-                ),
-              ),
-            ),
-            const SizedBox(width: 16),
-            Expanded(
-              child: Text(
-                option,
-                style: TextStyle(
-                  color: AppColors.textLight,
-                  fontSize: 16,
-                ),
-              ),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-
-  Widget _buildSummaryView() {
-    return SafeArea(
-      child: SingleChildScrollView(
-        padding: const EdgeInsets.all(24),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            // Completion header
-            Container(
-              padding: const EdgeInsets.all(24),
-              decoration: BoxDecoration(
-                gradient: LinearGradient(
-                  colors: [
-                    AppColors.accentGreen.withValues(alpha: 0.2),
-                    AppColors.accentGreen.withValues(alpha: 0.05),
-                  ],
-                ),
-                borderRadius: BorderRadius.circular(20),
-              ),
-              child: Column(
-                children: [
-                  Icon(Icons.celebration, color: AppColors.accentGreen, size: 48),
-                  SizedBox(height: 16),
-                  Text(
-                    'Journey Summary',
-                    style: TextStyle(
-                      color: AppColors.textLight,
-                      fontSize: 24,
-                      fontWeight: FontWeight.bold,
-                    ),
-                  ),
-                  SizedBox(height: 8),
-                  Text(
-                    'Here\'s what we\'ve learned about your ${widget.category} journey',
-                    style: TextStyle(
-                      color: AppColors.textLight.withValues(alpha: 0.7),
-                      fontSize: 14,
-                    ),
-                    textAlign: TextAlign.center,
-                  ),
-                ],
-              ),
-            ),
-
-            const SizedBox(height: 24),
-
-            // Cumulative Summary
-            if (_cumulativeSummary != null)
-              _buildSummarySection(
-                'Overall Summary',
-                _cumulativeSummary!,
-                Icons.summarize,
-                AppColors.accentGreen,
-              ),
-
-            if (_cumulativeSummary != null) const SizedBox(height: 20),
-
-            // Progress Note
-            if (_progressNote != null)
-              _buildSummarySection(
-                'Current Focus',
-                _progressNote!,
-                Icons.lightbulb_outline,
-                Colors.amber,
-              ),
-
-            if (_progressNote != null) const SizedBox(height: 20),
-
-            // Voice Answer
-            if (_voiceAnswer != null)
-              _buildSummarySection(
-                'Reflection',
-                _voiceAnswer!,
-                Icons.chat_bubble_outline,
-                Color(0xFF2196F3),
-              ),
-
-            const SizedBox(height: 32),
-
-            // Action buttons
-            Row(
+          onTap: () => _selectOption(index),
+          splashColor: accent.withValues(alpha: 0.1),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 16),
+            child: Row(
               children: [
-                Expanded(
-                  child: OutlinedButton(
-                    onPressed: _resetSession,
-                    style: OutlinedButton.styleFrom(
-                      foregroundColor: AppColors.textLight,
-                      side: BorderSide(color: AppColors.textLight.withValues(alpha: 0.5)),
-                      padding: const EdgeInsets.symmetric(vertical: 16),
-                      shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(12),
-                      ),
+                // Circle indicator
+                AnimatedContainer(
+                  duration: const Duration(milliseconds: 200),
+                  width: 34,
+                  height: 34,
+                  decoration: BoxDecoration(
+                    color: isSelected || isPending
+                        ? accent.withValues(alpha: 0.2)
+                        : AppColors.primaryDark.withValues(alpha: 0.6),
+                    shape: BoxShape.circle,
+                    border: Border.all(
+                      color: isSelected || isPending
+                          ? accent
+                          : AppColors.textLight.withValues(alpha: 0.2),
+                      width: 1.5,
                     ),
-                    child: Text('Start Over'),
+                  ),
+                  child: Center(
+                    child: isSelected || isPending
+                        ? Icon(Icons.check_rounded, color: accent, size: 18)
+                        : Text(
+                            String.fromCharCode(65 + index), // A B C D E
+                            style: TextStyle(
+                              color: AppColors.textLight.withValues(alpha: 0.6),
+                              fontSize: 13,
+                              fontWeight: FontWeight.w700,
+                            ),
+                          ),
                   ),
                 ),
-                SizedBox(width: 16),
+                const SizedBox(width: 14),
                 Expanded(
-                  child: ElevatedButton(
-                    onPressed: () => Navigator.pop(context),
-                    style: ElevatedButton.styleFrom(
-                      backgroundColor: AppColors.accentGreen,
-                      foregroundColor: AppColors.primaryDark,
-                      padding: const EdgeInsets.symmetric(vertical: 16),
-                      shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(12),
-                      ),
+                  child: Text(
+                    label,
+                    style: TextStyle(
+                      color: isSelected || isPending
+                          ? AppColors.textLight
+                          : AppColors.textLight.withValues(alpha: 0.85),
+                      fontSize: 15,
+                      fontWeight: isSelected || isPending
+                          ? FontWeight.w600
+                          : FontWeight.normal,
                     ),
-                    child: Text('Done'),
                   ),
                 ),
+                if (isSelected || isPending)
+                  Icon(Icons.arrow_forward_ios_rounded,
+                      size: 14, color: accent),
               ],
             ),
-          ],
+          ),
         ),
       ),
     );
   }
 
-  Widget _buildSummarySection(String title, String content, IconData icon, Color color) {
+  Widget _buildProgressNote() {
     return Container(
-      padding: const EdgeInsets.all(20),
+      padding: const EdgeInsets.all(14),
       decoration: BoxDecoration(
-        color: color.withValues(alpha: 0.1),
-        borderRadius: BorderRadius.circular(16),
-        border: Border.all(color: color.withValues(alpha: 0.3)),
+        color: Colors.amber.withValues(alpha: 0.08),
+        borderRadius: BorderRadius.circular(14),
+        border:
+            Border.all(color: Colors.amber.withValues(alpha: 0.25), width: 1),
       ),
-      child: Column(
+      child: Row(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Row(
-            children: [
-              Icon(icon, color: color, size: 24),
-              SizedBox(width: 12),
-              Text(
-                title,
-                style: TextStyle(
-                  color: AppColors.textLight,
-                  fontSize: 18,
-                  fontWeight: FontWeight.bold,
-                ),
+          const Icon(Icons.lightbulb_rounded, color: Colors.amber, size: 18),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Text(
+              _progressNote!,
+              style: TextStyle(
+                color: AppColors.textLight.withValues(alpha: 0.75),
+                fontSize: 12,
+                fontStyle: FontStyle.italic,
+                height: 1.5,
               ),
-            ],
-          ),
-          SizedBox(height: 12),
-          Text(
-            content,
-            style: TextStyle(
-              color: AppColors.textLight.withValues(alpha: 0.85),
-              fontSize: 15,
-              height: 1.5,
             ),
           ),
         ],

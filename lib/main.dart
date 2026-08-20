@@ -2,7 +2,6 @@
 
 import 'package:flutter/material.dart';
 import 'package:firebase_core/firebase_core.dart';
-import 'package:firebase_auth/firebase_auth.dart';
 import 'package:self_evaluator/constants/colors.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
@@ -23,6 +22,7 @@ import 'package:self_evaluator/screens/profile/settings_screen.dart';
 import 'package:self_evaluator/screens/chatbot/chatbot_screen.dart';
 import 'package:self_evaluator/screens/pool/my_pools_screen.dart';
 import 'package:self_evaluator/screens/pool/create_pool_screen.dart';
+import 'package:self_evaluator/screens/self_eval/mcq_session_screen.dart';
 
 // Constants
 import 'package:self_evaluator/constants/app_routes.dart';
@@ -108,8 +108,10 @@ class MyApp extends StatelessWidget {
           case AppRoutes.reflectionSummary:
             final args = settings.arguments as Map<String, dynamic>?;
             page = ReflectionSummaryScreen(
-              answers: args?['answers'] as Map<String, int>? ?? {},
+              answers: args?['answers'] as Map<String, dynamic>? ?? {},
               startedAt: args?['startedAt'] as DateTime?,
+              category: args?['category'] as String?,
+              isMCQMode: args?['isMCQMode'] as bool? ?? false,
             );
             break;
 
@@ -134,6 +136,15 @@ class MyApp extends StatelessWidget {
 
           case AppRoutes.createPool:
             page = const CreatePoolScreen();
+            break;
+
+          case AppRoutes.mcqSession:
+            final mcqArgs = settings.arguments as Map<String, dynamic>?;
+            page = MCQSessionScreen(
+              category: mcqArgs?['category'] as String? ?? 'General',
+              isNewSession: mcqArgs?['isNewSession'] as bool? ?? true,
+              sessionId: mcqArgs?['sessionId'] as String?,
+            );
             break;
 
           default:

@@ -1,13 +1,12 @@
 // lib/screens/journeys/journeys_screen.dart
 // Rebuilt to read from `journeys` table (matches backend schema).
-// Displays active journeys + available categories. Tapping routes to chatbot with category context.
+// Displays active journeys + available categories. Tapping routes to MCQSessionScreen.
 
 import 'package:flutter/material.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:self_evaluator/constants/colors.dart';
+import 'package:self_evaluator/constants/app_routes.dart';
 import 'package:self_evaluator/models/category_journey_model.dart';
-import 'package:intl/intl.dart';
-import 'package:self_evaluator/screens/chatbot/chatbot_screen.dart';
 
 class JourneysScreen extends StatefulWidget {
   const JourneysScreen({super.key});
@@ -111,11 +110,13 @@ class _JourneysScreenState extends State<JourneysScreen>
   }
 
   void _openCategory(String category) {
-    Navigator.push(
+    Navigator.pushNamed(
       context,
-      MaterialPageRoute(
-        builder: (_) => ChatbotScreen(initialCategory: category),
-      ),
+      AppRoutes.mcqSession,
+      arguments: {
+        'category': category,
+        'isNewSession': !_journeyMap.containsKey(category),
+      },
     );
   }
 

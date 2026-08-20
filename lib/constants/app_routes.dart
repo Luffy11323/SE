@@ -17,6 +17,9 @@ class AppRoutes {
   static const String reflectionSummary = '/reflection/summary';
   static const String reflectionHistory = '/reflection/history';
 
+  // Engine 2 — MCQ Journey
+  static const String mcqSession = '/reflection/mcq-session';
+
   // Settings & profile
   static const String settings = '/settings';
 
