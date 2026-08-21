@@ -88,7 +88,17 @@ class _JourneysScreenState extends State<JourneysScreen>
       }
     } catch (e) {
       debugPrint('Error loading journeys: $e');
-      if (mounted) setState(() => _isLoading = false);
+      if (mounted) {
+        setState(() => _isLoading = false);
+        _fadeCtrl.forward(from: 0);
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Database connection failed. Please ensure the Supabase schema is deployed. ($e)'),
+            backgroundColor: AppColors.errorColor,
+            duration: const Duration(seconds: 6),
+          ),
+        );
+      }
     }
   }
 

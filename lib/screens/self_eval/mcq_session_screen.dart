@@ -78,6 +78,7 @@ class _MCQSessionScreenState extends State<MCQSessionScreen>
   String _statusLabel = '';
   String _voiceAnswer = '';
   String? _progressNote;
+  Map<String, dynamic>? _cumulativeSummary;
   bool _sessionComplete = false;
 
   // All answered MCQs across batches (for the summary screen)
