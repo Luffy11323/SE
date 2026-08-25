@@ -27,6 +27,9 @@ import 'package:self_evaluator/screens/self_eval/mcq_session_screen.dart';
 // Constants
 import 'package:self_evaluator/constants/app_routes.dart';
 
+// Transitions
+import 'package:self_evaluator/utils/app_transitions.dart';
+
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
 
@@ -34,8 +37,8 @@ void main() async {
     options: DefaultFirebaseOptions.currentPlatform,
   );
   await Supabase.initialize(
-    url: 'https://jjnbusmjsgjyjgomhuij.supabase.co', // your Supabase URL
-    anonKey: 'sb_publishable_b2j324qGKaNE_gL-CuiiFw_R8X2aBEp', // ← your ANON key (not service_role!)
+    url: 'https://jjnbusmjsgjyjgomhuij.supabase.co',
+    anonKey: 'sb_publishable_b2j324qGKaNE_gL-CuiiFw_R8X2aBEp',
   );
 
   runApp(const MyApp());
@@ -50,20 +53,27 @@ class MyApp extends StatelessWidget {
       title: 'Self Evaluator',
       debugShowCheckedModeBanner: false,
       theme: ThemeData(
-        primarySwatch: Colors.blue,
-        visualDensity: VisualDensity.adaptivePlatformDensity,
+        brightness: Brightness.dark,
         scaffoldBackgroundColor: AppColors.primaryDark,
+        cardColor: AppColors.cardBackground,
+        canvasColor: AppColors.primaryDark,
+        colorScheme: const ColorScheme.dark(
+          primary: AppColors.accentGreen,
+          secondary: AppColors.accentViolet,
+          surface: AppColors.cardBackground,
+          error: AppColors.errorColor,
+        ),
         textTheme: const TextTheme(
-          bodyLarge: TextStyle(color: AppColors.textLight),
-          bodyMedium: TextStyle(color: AppColors.textLight),
+          bodyLarge: TextStyle(color: AppColors.textLight, letterSpacing: 0.2),
+          bodyMedium: TextStyle(color: AppColors.textLight, letterSpacing: 0.1),
         ),
         appBarTheme: const AppBarTheme(
           backgroundColor: Colors.transparent,
           elevation: 0,
           titleTextStyle: TextStyle(
             color: AppColors.textLight,
-            fontSize: 20,
-            fontWeight: FontWeight.w600,
+            fontSize: 18,
+            fontWeight: FontWeight.w700,
           ),
           iconTheme: IconThemeData(color: AppColors.textLight),
         ),
@@ -153,8 +163,8 @@ class MyApp extends StatelessWidget {
             );
         }
 
-        return MaterialPageRoute(builder: (_) => page);
+        return AppPageRoute(child: page, settings: settings);
       },
     );
   }
-}
+}
