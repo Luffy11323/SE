@@ -1,8 +1,7 @@
 // lib/screens/onboarding/signup_screen.dart
 
 import 'package:flutter/material.dart';
-import 'package:firebase_auth/firebase_auth.dart';
-import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:self_evaluator/constants/colors.dart';
 import 'package:self_evaluator/constants/strings.dart';
 import 'package:self_evaluator/constants/app_routes.dart';
@@ -65,24 +64,31 @@ class _SignupScreenState extends State<SignupScreen>
     });
 
     try {
-      final credential = await FirebaseAuth.instance.createUserWithEmailAndPassword(
+      final res = await Supabase.instance.client.auth.signUp(
         email: _emailController.text.trim(),
         password: _passwordController.text.trim(),
+        data: {'display_name': _nameController.text.trim()},
       );
 
-      // Save basic user info
-      await FirebaseFirestore.instance.collection('users').doc(credential.user!.uid).set({
-        'email': _emailController.text.trim(),
-        'name': _nameController.text.trim(),
-        'createdAt': FieldValue.serverTimestamp(),
-      });
+      final uid = res.user?.id;
+      if (uid != null) {
+        await Supabase.instance.client.from('profiles').upsert({
+          'id': uid,
+          'email': _emailController.text.trim(),
+          'display_name': _nameController.text.trim(),
+        });
+      }
 
       if (mounted) {
         Navigator.pushReplacementNamed(context, AppRoutes.completeProfile);
       }
-    } on FirebaseAuthException catch (e) {
+    } on AuthException catch (e) {
       setState(() {
-        _errorMessage = e.message ?? 'Sign up failed. Please try again.';
+        _errorMessage = e.message;
+      });
+    } catch (_) {
+      setState(() {
+        _errorMessage = 'Sign up failed. Please try again.';
       });
     } finally {
       if (mounted) setState(() => _isLoading = false);

@@ -7,6 +7,7 @@ import 'package:intl/intl.dart';
 import 'package:self_evaluator/models/category_journey_model.dart';
 import 'package:self_evaluator/screens/self_eval/mcq_session_screen.dart';
 import 'package:self_evaluator/services/journey_service.dart';
+import 'package:self_evaluator/utils/user_identity.dart';
 
 class JourneysDashboardScreen extends StatefulWidget {
   const JourneysDashboardScreen({super.key});
@@ -18,7 +19,7 @@ class JourneysDashboardScreen extends StatefulWidget {
 class _JourneysDashboardScreenState extends State<JourneysDashboardScreen> {
   final supabase = Supabase.instance.client;
   final _journeyService = JourneyService();
-  late final String _userId = supabase.auth.currentUser?.id ?? 'anonymous';
+  late final String _userId = AppIdentity.uid();
 
   Map<String, CategoryJourney> _journeys = {};
   bool _isLoading = true;

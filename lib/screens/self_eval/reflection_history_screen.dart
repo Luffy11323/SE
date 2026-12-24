@@ -1,285 +1,251 @@
 // lib/screens/self_eval/reflection_history_screen.dart
+// Supabase-only Reflection History screen matching the midnight dark theme.
 
 import 'package:flutter/material.dart';
-import 'package:cloud_firestore/cloud_firestore.dart';
-import 'package:firebase_auth/firebase_auth.dart';
 import 'package:intl/intl.dart';
+import 'package:supabase_flutter/supabase_flutter.dart';
+
 import 'package:self_evaluator/constants/colors.dart';
 import 'package:self_evaluator/constants/app_routes.dart';
 import 'package:self_evaluator/services/reflection_service.dart';
-import 'package:self_evaluator/utils/haptic_feedback.dart';
+import 'package:self_evaluator/widgets/islamic_pattern_bg.dart';
 
-class ReflectionHistoryScreen extends StatelessWidget {
+class ReflectionHistoryScreen extends StatefulWidget {
   const ReflectionHistoryScreen({super.key});
 
   @override
-  Widget build(BuildContext context) {
-    final user = FirebaseAuth.instance.currentUser;
-    final service = ReflectionService();
+  State<ReflectionHistoryScreen> createState() =>
+      _ReflectionHistoryScreenState();
+}
 
-    if (user == null) {
-      return Scaffold(
-        backgroundColor: AppColors.primaryDark,
-        body: Center(
-          child: Padding(
-            padding: const EdgeInsets.all(32.0),
-            child: Text(
-              "Please sign in to view your reflection history.",
-              style: TextStyle(
-                color: AppColors.textLight.withValues(alpha:0.9),
-                fontSize: 18,
-                height: 1.5,
-              ),
-              textAlign: TextAlign.center,
-            ),
-          ),
-        ),
-      );
-    }
+class _ReflectionHistoryScreenState extends State<ReflectionHistoryScreen> {
+  final _service = ReflectionService();
+  late Future<List<Map<String, dynamic>>> _future;
+
+  @override
+  void initState() {
+    super.initState();
+    _future = _service.getUserReflections();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final user = Supabase.instance.client.auth.currentUser;
 
     return Scaffold(
       backgroundColor: AppColors.primaryDark,
-      body: SafeArea(
-        child: StreamBuilder<QuerySnapshot>(
-          stream: service.getUserReflections(),
-          builder: (context, snapshot) {
-            return CustomScrollView(
-              physics: const BouncingScrollPhysics(),
-              slivers: [
-                SliverToBoxAdapter(
+      body: IslamicPatternBackground(
+        topHeight: 150,
+        bottomHeight: 140,
+        opacity: 0.07,
+        child: SafeArea(
+          bottom: false,
+          child: user == null
+              ? const Center(
                   child: Padding(
-                    padding: const EdgeInsets.fromLTRB(24, 24, 24, 8),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          'Reflection History',
-                          style: TextStyle(
-                            fontSize: 28,
-                            fontWeight: FontWeight.w800,
-                            color: AppColors.textLight,
-                            letterSpacing: -0.5,
-                          ),
-                        ),
-                        const SizedBox(height: 4),
-                        Text(
-                          'Your completed sessions — tap to revisit',
-                          style: TextStyle(
-                            fontSize: 14,
-                            color: AppColors.textLight.withValues(alpha: 0.6),
-                          ),
-                        ),
-                        const SizedBox(height: 20),
-                      ],
+                    padding: EdgeInsets.all(32),
+                    child: Text(
+                      'Please sign in to view your reflection history.',
+                      textAlign: TextAlign.center,
+                      style: TextStyle(color: AppColors.textLight, fontSize: 16),
                     ),
                   ),
-                ),
-                if (snapshot.connectionState == ConnectionState.waiting)
-                  const SliverFillRemaining(
-                    child: Center(
-                        child: CircularProgressIndicator(
-                            color: AppColors.accentGreen)),
-                  )
-                else if (snapshot.hasError)
-                  SliverFillRemaining(
-                    child: Center(
-                      child: Text(
-                        'Something went wrong loading history.',
-                        style:
-                            TextStyle(color: AppColors.errorColor, fontSize: 16),
-                      ),
-                    ),
-                  )
-                else if (!snapshot.hasData || snapshot.data!.docs.isEmpty)
-                  SliverFillRemaining(
-                    child: Center(
-                      child: Padding(
-                        padding: const EdgeInsets.all(32.0),
-                        child: Column(
-                          mainAxisAlignment: MainAxisAlignment.center,
-                          children: [
-                            Icon(
-                              Icons.lightbulb_outline_rounded,
-                              size: 80,
-                              color: AppColors.accentGreen.withValues(alpha: 0.6),
-                            ),
-                            const SizedBox(height: 32),
-                            Text(
-                              'No reflections yet',
-                              style: TextStyle(
-                                fontSize: 24,
-                                fontWeight: FontWeight.w500,
-                                color: AppColors.textLight,
-                              ),
-                            ),
-                            const SizedBox(height: 16),
-                            Text(
-                              "Your first quiet moment of reflection will appear here when you're ready.",
-                              style: TextStyle(
-                                fontSize: 16,
-                                height: 1.5,
-                                color:
-                                    AppColors.textLight.withValues(alpha: 0.75),
-                              ),
-                              textAlign: TextAlign.center,
-                            ),
-                          ],
+                )
+              : RefreshIndicator(
+                  color: AppColors.accentTeal,
+                  onRefresh: () async {
+                    setState(() => _future = _service.getUserReflections());
+                  },
+                  child: FutureBuilder<List<Map<String, dynamic>>>(
+                    future: _future,
+                    builder: (context, snapshot) {
+                      final items = snapshot.data ?? [];
+                      return ListView(
+                        physics: const AlwaysScrollableScrollPhysics(
+                          parent: BouncingScrollPhysics(),
                         ),
-                      ),
-                    ),
-                  )
-                else
-                  SliverPadding(
-                    padding: const EdgeInsets.symmetric(horizontal: 16),
-                    sliver: SliverList(
-                      delegate: SliverChildBuilderDelegate(
-                        (context, index) {
-                          final doc = snapshot.data!.docs[index];
-                          final data = doc.data() as Map<String, dynamic>;
-                          final reflectionId = doc.id;
-                          final completedAt =
-                              (data['completedAt'] as Timestamp?)?.toDate();
-                          final dateStr = completedAt != null
-                              ? DateFormat('MMMM d, yyyy • h:mm a')
-                                  .format(completedAt)
-                              : 'Unknown date';
-                          final category =
-                              data['category'] as String? ?? 'Unknown';
-                          String preview = 'Reflection completed';
-                          final summary =
-                              data['summary'] as Map<String, dynamic>?;
-                          if (summary != null) {
-                            final strengths =
-                                summary['strengths'] as List<dynamic>? ?? [];
-                            final growth =
-                                summary['growthAreas'] as List<dynamic>? ?? [];
-                            preview = strengths.isNotEmpty
-                                ? strengths.first.toString()
-                                : (growth.isNotEmpty
-                                    ? growth.first.toString()
-                                    : preview);
-                          }
-                          return Card(
-                            margin: const EdgeInsets.only(bottom: 12),
-                            color: AppColors.cardBackground.withValues(alpha: 0.5),
-                            shape: RoundedRectangleBorder(
-                                borderRadius: BorderRadius.circular(20)),
-                            elevation: 2,
-                            child: ListTile(
-                              contentPadding: const EdgeInsets.symmetric(
-                                  horizontal: 24, vertical: 16),
-                              leading: CircleAvatar(
-                                backgroundColor:
-                                    AppColors.accentGreen.withValues(alpha: 0.2),
-                                child: Text(
-                                  category.isNotEmpty
-                                      ? category[0].toUpperCase()
-                                      : '?',
-                                  style:
-                                      TextStyle(color: AppColors.accentGreen),
+                        padding: const EdgeInsets.fromLTRB(20, 22, 20, 28),
+                        children: [
+                          const Text(
+                            'History',
+                            style: TextStyle(
+                              fontSize: 28,
+                              fontWeight: FontWeight.w700,
+                              color: AppColors.textLight,
+                              letterSpacing: -0.4,
+                            ),
+                          ),
+                          const SizedBox(height: 4),
+                          const Text(
+                            'Your past reflections — private to you',
+                            style: TextStyle(
+                              fontSize: 14,
+                              color: AppColors.textSecondary,
+                            ),
+                          ),
+                          const SizedBox(height: 22),
+                          if (snapshot.connectionState ==
+                              ConnectionState.waiting)
+                            const Padding(
+                              padding: EdgeInsets.only(top: 60),
+                              child: Center(
+                                child: CircularProgressIndicator(
+                                  color: AppColors.accentTeal,
                                 ),
                               ),
-                              title: Text(dateStr,
-                                  style: TextStyle(
-                                      fontSize: 16,
-                                      fontWeight: FontWeight.w600,
-                                      color: AppColors.textLight)),
-                              subtitle: Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
+                            )
+                          else if (items.isEmpty)
+                            Container(
+                              padding: const EdgeInsets.all(28),
+                              decoration: BoxDecoration(
+                                color: AppColors.cardBackground
+                                    .withValues(alpha: 0.94),
+                                borderRadius: BorderRadius.circular(20),
+                                border: Border.all(color: AppColors.cardBorder),
+                              ),
+                              child: Column(
                                 children: [
-                                  const SizedBox(height: 4),
-                                  Text(category,
-                                      style: TextStyle(
-                                          fontSize: 14,
-                                          color: AppColors.accentGreen)),
-                                  const SizedBox(height: 4),
-                                  Text(
-                                    preview.length > 80
-                                        ? '${preview.substring(0, 77)}...'
-                                        : preview,
+                                  const Icon(
+                                    Icons.calendar_today_outlined,
+                                    color: AppColors.accentTeal,
+                                    size: 40,
+                                  ),
+                                  const SizedBox(height: 14),
+                                  const Text(
+                                    'No reflections yet',
                                     style: TextStyle(
-                                        fontSize: 14,
-                                        height: 1.45,
-                                        color: AppColors.textLight
-                                            .withValues(alpha: 0.8)),
-                                  ),
-                                ],
-                              ),
-                              trailing: Row(
-                                mainAxisSize: MainAxisSize.min,
-                                children: [
-                                  IconButton(
-                                    icon: Icon(
-                                      Icons.delete_outline_rounded,
-                                      color: AppColors.errorColor
-                                          .withValues(alpha: 0.7),
+                                      fontSize: 18,
+                                      fontWeight: FontWeight.w700,
+                                      color: AppColors.textLight,
                                     ),
-                                    onPressed: () => _confirmDelete(
-                                        context, reflectionId, doc),
                                   ),
-                                  const Icon(Icons.chevron_right_rounded,
-                                      color: AppColors.accentGreen),
+                                  const SizedBox(height: 8),
+                                  const Text(
+                                    'Complete a daily check-in or journey to see your growth over time.',
+                                    textAlign: TextAlign.center,
+                                    style: TextStyle(
+                                      fontSize: 14,
+                                      color: AppColors.textSecondary,
+                                      height: 1.45,
+                                    ),
+                                  ),
+                                  const SizedBox(height: 18),
+                                  ElevatedButton(
+                                    onPressed: () => Navigator.pushNamed(
+                                      context,
+                                      AppRoutes.chatbot,
+                                    ),
+                                    style: ElevatedButton.styleFrom(
+                                      backgroundColor: AppColors.accentGreen,
+                                      foregroundColor: AppColors.textDark,
+                                      shape: RoundedRectangleBorder(
+                                        borderRadius: BorderRadius.circular(24),
+                                      ),
+                                    ),
+                                    child: const Text('Begin reflection'),
+                                  ),
                                 ],
                               ),
-                              onTap: () {
-                                Navigator.pushNamed(
-                                  context,
-                                  AppRoutes.reflectionSummary,
-                                  arguments: {
-                                    'answers': data['answers'] ?? {},
-                                    'summary': summary ?? {},
-                                    'category': category,
-                                  },
-                                );
-                              },
-                            ),
-                          );
-                        },
-                        childCount: snapshot.data!.docs.length,
-                      ),
-                    ),
+                            )
+                          else
+                            ...items.map((row) {
+                              final category =
+                                  (row['category'] as String?) ?? 'Reflection';
+                              final dt = DateTime.tryParse(
+                                (row['completed_at'] ?? '').toString(),
+                              );
+                              final dateLabel = dt != null
+                                  ? DateFormat('MMM d, yyyy · h:mm a')
+                                      .format(dt.toLocal())
+                                  : '';
+                              final answers = row['answers'] is Map
+                                  ? Map<String, dynamic>.from(
+                                      row['answers'] as Map,
+                                    )
+                                  : <String, dynamic>{};
+
+                              return Padding(
+                                padding: const EdgeInsets.only(bottom: 12),
+                                child: InkWell(
+                                  borderRadius: BorderRadius.circular(18),
+                                  onTap: () => Navigator.pushNamed(
+                                    context,
+                                    AppRoutes.reflectionSummary,
+                                    arguments: {
+                                      'answers': answers,
+                                      'category': category,
+                                      'startedAt': dt,
+                                    },
+                                  ),
+                                  child: Container(
+                                    padding: const EdgeInsets.all(18),
+                                    decoration: BoxDecoration(
+                                      color: AppColors.cardBackground
+                                          .withValues(alpha: 0.94),
+                                      borderRadius: BorderRadius.circular(18),
+                                      border: Border.all(
+                                        color: AppColors.cardBorder,
+                                      ),
+                                    ),
+                                    child: Row(
+                                      children: [
+                                        Container(
+                                          width: 42,
+                                          height: 42,
+                                          decoration: BoxDecoration(
+                                            color: AppColors.accentTeal
+                                                .withValues(alpha: 0.14),
+                                            borderRadius:
+                                                BorderRadius.circular(12),
+                                          ),
+                                          child: const Icon(
+                                            Icons.history_rounded,
+                                            color: AppColors.accentTeal,
+                                            size: 20,
+                                          ),
+                                        ),
+                                        const SizedBox(width: 14),
+                                        Expanded(
+                                          child: Column(
+                                            crossAxisAlignment:
+                                                CrossAxisAlignment.start,
+                                            children: [
+                                              Text(
+                                                category,
+                                                style: const TextStyle(
+                                                  fontSize: 15.5,
+                                                  fontWeight: FontWeight.w600,
+                                                  color: AppColors.textLight,
+                                                ),
+                                              ),
+                                              const SizedBox(height: 3),
+                                              Text(
+                                                dateLabel,
+                                                style: const TextStyle(
+                                                  fontSize: 12.5,
+                                                  color:
+                                                      AppColors.textSecondary,
+                                                ),
+                                              ),
+                                            ],
+                                          ),
+                                        ),
+                                        const Icon(
+                                          Icons.chevron_right_rounded,
+                                          color: AppColors.textSecondary,
+                                          size: 20,
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                ),
+                              );
+                            }),
+                        ],
+                      );
+                    },
                   ),
-                const SliverToBoxAdapter(child: SizedBox(height: 100)),
-              ],
-            );
-          },
-        ),
-      ),
-    );
-  }
-
-  void _confirmDelete(BuildContext context, String reflectionId, QueryDocumentSnapshot doc) {
-    final scaffoldMessenger = ScaffoldMessenger.of(context);
-    final service = ReflectionService();
-
-    service.deleteReflection(reflectionId);
-    Haptic.warning();
-
-    scaffoldMessenger.showSnackBar(
-      SnackBar(
-        content: const Text('Reflection deleted'),
-        duration: const Duration(seconds: 5),
-        backgroundColor: AppColors.cardBackground,
-        action: SnackBarAction(
-          label: 'UNDO',
-          textColor: AppColors.accentGreen,
-          onPressed: () {
-            service.saveReflection(
-              category: doc['category'] ?? 'personal_growth',
-              startedAt: (doc['startedAt'] as Timestamp).toDate(),
-              answers: Map<String, int>.from(
-                (doc['answers'] as Map).map((key, value) => MapEntry(key.toString(), value as int)),
-              ),
-              summary: Map<String, dynamic>.from(doc['summary']),
-            );
-
-            scaffoldMessenger.showSnackBar(
-              const SnackBar(
-                content: Text('Reflection restored'),
-                backgroundColor: AppColors.accentGreen,
-              ),
-            );
-          },
+                ),
         ),
       ),
     );

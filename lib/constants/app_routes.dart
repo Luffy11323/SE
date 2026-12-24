@@ -23,9 +23,11 @@ class AppRoutes {
   // Settings & profile
   static const String settings = '/settings';
 
-  // Phase 2 (placeholders — we add real screens later)
+  // Phase 2
   static const String poolsHome = '/pools/home';
   static const String createPool = '/pools/create';
+  static const String anonymousFeedback = '/pool';
+  static const String groupCycle = '/group-cycle';
 
   // Future modules (placeholders)
   static const String chatbot = '/chatbot';

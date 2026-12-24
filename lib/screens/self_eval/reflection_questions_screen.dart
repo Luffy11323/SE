@@ -8,6 +8,7 @@ import 'package:self_evaluator/constants/app_routes.dart';
 import 'dart:convert';
 import 'package:flutter/services.dart' show rootBundle;
 import 'package:self_evaluator/utils/haptic_feedback.dart';
+import 'package:self_evaluator/utils/user_identity.dart';
 import 'package:http/http.dart' as http;
 
 class ReflectionQuestionsScreen extends StatefulWidget {
@@ -31,7 +32,7 @@ class ReflectionQuestionsScreen extends StatefulWidget {
 class _ReflectionQuestionsScreenState extends State<ReflectionQuestionsScreen>
     with SingleTickerProviderStateMixin {
   final supabase = Supabase.instance.client;
-  late final String _userId = supabase.auth.currentUser?.id ?? 'anonymous';
+  late final String _userId = AppIdentity.uid();
 
   List<Map<String, dynamic>> _questions = [];
   int _currentIndex = 0;

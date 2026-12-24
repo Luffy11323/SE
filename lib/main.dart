@@ -1,13 +1,15 @@
 // lib/main.dart
+// Supabase-only initialization reading keys from compile-time env (AppConfig).
+// Run with: flutter run --dart-define-from-file=.env.json
 
 import 'package:flutter/material.dart';
-import 'package:firebase_core/firebase_core.dart';
-import 'package:self_evaluator/constants/colors.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
-import 'firebase_options.dart';
+import 'package:self_evaluator/config/app_config.dart';
+import 'package:self_evaluator/constants/colors.dart';
+import 'package:self_evaluator/constants/app_routes.dart';
+import 'package:self_evaluator/utils/app_transitions.dart';
 
-// Active screens (only these exist now)
 import 'package:self_evaluator/screens/onboarding/splash_screen.dart';
 import 'package:self_evaluator/screens/onboarding/welcome_screen.dart';
 import 'package:self_evaluator/screens/onboarding/login_screen.dart';
@@ -22,23 +24,22 @@ import 'package:self_evaluator/screens/profile/settings_screen.dart';
 import 'package:self_evaluator/screens/chatbot/chatbot_screen.dart';
 import 'package:self_evaluator/screens/pool/my_pools_screen.dart';
 import 'package:self_evaluator/screens/pool/create_pool_screen.dart';
+import 'package:self_evaluator/screens/pool/anonymous_feedback_screen.dart';
+import 'package:self_evaluator/screens/group/group_cycle_screen.dart';
 import 'package:self_evaluator/screens/self_eval/mcq_session_screen.dart';
 
-// Constants
-import 'package:self_evaluator/constants/app_routes.dart';
-
-// Transitions
-import 'package:self_evaluator/utils/app_transitions.dart';
-
-void main() async {
+Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
 
-  await Firebase.initializeApp(
-    options: DefaultFirebaseOptions.currentPlatform,
+  assert(
+    AppConfig.hasSupabaseConfig,
+    'Missing SUPABASE_ANON_KEY. Copy .env.example.json to .env.json and run with '
+    '--dart-define-from-file=.env.json',
   );
+
   await Supabase.initialize(
-    url: 'https://jjnbusmjsgjyjgomhuij.supabase.co',
-    anonKey: 'sb_publishable_b2j324qGKaNE_gL-CuiiFw_R8X2aBEp',
+    url: AppConfig.supabaseUrl,
+    anonKey: AppConfig.supabaseAnonKey,
   );
 
   runApp(const MyApp());
@@ -86,35 +87,27 @@ class MyApp extends StatelessWidget {
           case AppRoutes.splash:
             page = const SplashScreen();
             break;
-
           case AppRoutes.welcome:
             page = const WelcomeScreen();
             break;
-
           case AppRoutes.login:
             page = const LoginScreen();
             break;
-
           case AppRoutes.signup:
             page = const SignupScreen();
             break;
-
           case AppRoutes.completeProfile:
             page = const CompleteProfileScreen();
             break;
-
           case AppRoutes.dashboard:
             page = const DashboardScreen();
             break;
-
           case AppRoutes.reflectionHome:
             page = const ReflectionHomeScreen();
             break;
-
           case AppRoutes.reflectionQuestions:
             page = const ReflectionQuestionsScreen();
             break;
-
           case AppRoutes.reflectionSummary:
             final args = settings.arguments as Map<String, dynamic>?;
             page = ReflectionSummaryScreen(
@@ -124,30 +117,34 @@ class MyApp extends StatelessWidget {
               isMCQMode: args?['isMCQMode'] as bool? ?? false,
             );
             break;
-
           case AppRoutes.reflectionHistory:
             page = const ReflectionHistoryScreen();
             break;
-
           case AppRoutes.settings:
             page = const SettingsScreen();
             break;
-
           case AppRoutes.chatbot:
             final chatArgs = settings.arguments as Map<String, dynamic>?;
             page = ChatbotScreen(
               initialCategory: chatArgs?['category'] as String?,
             );
             break;
-
           case AppRoutes.poolsHome:
             page = const MyPoolsScreen();
             break;
-
           case AppRoutes.createPool:
             page = const CreatePoolScreen();
             break;
-
+          case AppRoutes.groupCycle:
+            page = const GroupCycleScreen();
+            break;
+          case AppRoutes.anonymousFeedback:
+            final poolArgs = settings.arguments as Map<String, dynamic>?;
+            page = AnonymousFeedbackScreen(
+              poolId: poolArgs?['poolId'] as String? ?? '',
+              shareToken: poolArgs?['shareToken'] as String? ?? '',
+            );
+            break;
           case AppRoutes.mcqSession:
             final mcqArgs = settings.arguments as Map<String, dynamic>?;
             page = MCQSessionScreen(
@@ -156,15 +153,20 @@ class MyApp extends StatelessWidget {
               sessionId: mcqArgs?['sessionId'] as String?,
             );
             break;
-
           default:
-            page = const Scaffold(
-              body: Center(child: Text('404 - Page not found')),
-            );
+            final name = settings.name ?? '';
+            if (name.startsWith('/pool/') || name.startsWith('/feedback/')) {
+              final token = name.split('/').last;
+              page = AnonymousFeedbackScreen(poolId: token, shareToken: token);
+            } else {
+              page = const Scaffold(
+                body: Center(child: Text('404 - Page not found')),
+              );
+            }
         }
 
         return AppPageRoute(child: page, settings: settings);
       },
     );
   }
-}
+}

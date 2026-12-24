@@ -1,0 +1,186 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Anonymous Reflection Feedback — Self Evaluator</title>
+  <style>
+    :root {
+      --bg: #0a0d12;
+      --card: #141923;
+      --border: rgba(255, 255, 255, 0.09);
+      --text: #f2f4f8;
+      --muted: #8e97a8;
+      --teal: #29c6c1;
+      --green: #10d98e;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      min-height: 100vh;
+      display: flex;
+      justify-content: center;
+      padding: 28px 16px;
+    }
+    .wrap { width: 100%; max-width: 520px; }
+    .header { text-align: center; margin-bottom: 24px; }
+    .header h1 { font-size: 26px; font-weight: 700; margin-bottom: 6px; }
+    .header p { color: var(--muted); font-size: 14px; line-height: 1.5; }
+    .card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 20px;
+      padding: 22px;
+      margin-bottom: 16px;
+    }
+    .q-title { font-size: 15.5px; font-weight: 600; margin-bottom: 14px; line-height: 1.4; }
+    .scale { display: grid; grid-template-columns: repeat(5, 1fr); gap: 8px; }
+    .scale button {
+      background: #10141c;
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 12px 4px;
+      font-size: 14px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .scale button.selected {
+      background: rgba(41, 198, 193, 0.2);
+      border-color: var(--teal);
+      color: var(--teal);
+    }
+    .labels {
+      display: flex;
+      justify-content: space-between;
+      font-size: 11.5px;
+      color: var(--muted);
+      margin-top: 8px;
+    }
+    .submit-btn {
+      width: 100%;
+      height: 52px;
+      border: none;
+      border-radius: 26px;
+      background: var(--teal);
+      color: var(--bg);
+      font-size: 15.5px;
+      font-weight: 700;
+      cursor: pointer;
+      margin-top: 8px;
+    }
+    .submit-btn:disabled { opacity: 0.5; cursor: not-allowed; }
+    .note { text-align: center; color: var(--muted); font-size: 12.5px; margin-top: 14px; line-height: 1.5; }
+    .center { text-align: center; padding: 36px 20px; }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <div class="header">
+      <h1>Anonymous Feedback</h1>
+      <p id="subtitle">Honest, anonymous insights to help someone you care about grow.</p>
+    </div>
+    <div id="content" class="card center">Loading reflection pool…</div>
+    <p class="note">No login required. Your answers are never shown individually — only group averages appear once the minimum response count is reached.</p>
+  </div>
+
+  <script>
+    // Replace with your live Hugging Face Space URL after deploying supabase_auth_and_pools.py
+    const BACKEND_URL = "https://frnklnwrld-Me.hf.space";
+    const params = new URLSearchParams(window.location.search);
+    const token = params.get("pool") || window.location.pathname.split("/").filter(Boolean).pop();
+    const contentEl = document.getElementById("content");
+    const answers = {};
+
+    const DEFAULT_QUESTIONS = {
+      q1: "Gentle speech in difficult moments",
+      q2: "Listening patiently before responding",
+      q3: "Keeping promises and commitments",
+      q4: "Showing humility and accepting advice",
+      q5: "Maintaining composure under pressure"
+    };
+
+    async function loadPool() {
+      if (!token) {
+        contentEl.textContent = "Invalid feedback link. Please ask your friend to resend it.";
+        return;
+      }
+      try {
+        const res = await fetch(`${BACKEND_URL}/pool/${encodeURIComponent(token)}`);
+        if (!res.ok) throw new Error("not found");
+        const data = await res.json();
+        document.getElementById("subtitle").textContent =
+          `Category: ${data.category || "Character Growth"} · 100% Anonymous`;
+
+        const qTexts = (data.question_texts && Object.keys(data.question_texts).length)
+          ? data.question_texts
+          : DEFAULT_QUESTIONS;
+
+        renderForm(qTexts);
+      } catch {
+        contentEl.textContent = "Could not load this pool. It may have expired or the backend is waking up.";
+      }
+    }
+
+    function renderForm(questions) {
+      contentEl.className = "";
+      contentEl.innerHTML = "";
+      Object.entries(questions).forEach(([id, label]) => {
+        const card = document.createElement("div");
+        card.className = "card";
+        card.innerHTML = `
+          <div class="q-title">${label}</div>
+          <div class="scale">
+            ${[1,2,3,4,5].map(n => `<button type="button" data-q="${id}" data-v="${n}">${n}</button>`).join("")}
+          </div>
+          <div class="labels"><span>Rarely</span><span>Always</span></div>
+        `;
+        card.querySelectorAll("button").forEach(btn => {
+          btn.addEventListener("click", () => {
+            answers[id] = Number(btn.dataset.v);
+            card.querySelectorAll("button").forEach(b => b.classList.remove("selected"));
+            btn.classList.add("selected");
+          });
+        });
+        contentEl.appendChild(card);
+      });
+
+      const submitBtn = document.createElement("button");
+      submitBtn.className = "submit-btn";
+      submitBtn.textContent = "Submit anonymously";
+      submitBtn.addEventListener("click", () => submitFeedback(Object.keys(questions).length, submitBtn));
+      contentEl.appendChild(submitBtn);
+    }
+
+    async function submitFeedback(expectedCount, btn) {
+      if (Object.keys(answers).length < expectedCount) {
+        alert("Please rate every question before submitting.");
+        return;
+      }
+      btn.disabled = true;
+      btn.textContent = "Sending…";
+      try {
+        const res = await fetch(`${BACKEND_URL}/pool/${encodeURIComponent(token)}/submit`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ answers })
+        });
+        if (!res.ok) throw new Error("submit failed");
+        contentEl.className = "card center";
+        contentEl.innerHTML = `
+          <h2 style="color:#10d98e;margin-bottom:10px;">JazakAllah Khair</h2>
+          <p style="color:#9aa3b2;line-height:1.5;">Your anonymous feedback has been recorded safely. Only combined averages will ever be shown.</p>
+        `;
+      } catch {
+        btn.disabled = false;
+        btn.textContent = "Submit anonymously";
+        alert("Could not submit right now. Please try again.");
+      }
+    }
+
+    loadPool();
+  </script>
+</body>
+</html>

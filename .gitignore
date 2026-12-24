@@ -1,3 +1,9 @@
+# Local environment config (never commit keys)
+.env.json
+.env
+*.jks
+*.keystore
+
 # Miscellaneous
 *.class
 *.log

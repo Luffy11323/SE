@@ -1,14 +1,24 @@
 // lib/screens/chatbot/chatbot_screen.dart
+// Redesigned Daily Check-in screen matching the Self Evaluator UI mockup:
+// - Top bar: back arrow, "Daily check-in" + emerald dot "Private session", calendar icon
+// - Gold-bordered "Verified verse" card (Surah Al-Hashr 59:18 fallback)
+// - Clean dark chat bubbles + "Report this question" pill button (Play Store safety)
+// - Rounded input pill "Reflect honestly or speak..." + circular emerald mic/send button
+// - Uses Supabase Auth UID via AppIdentity.uid() (never shared 'anonymous')
 
-import 'package:flutter/material.dart';
-import 'package:supabase_flutter/supabase_flutter.dart';
-import 'package:vibration/vibration.dart';
-import 'package:speech_to_text/speech_to_text.dart';
-import 'package:flutter_tts/flutter_tts.dart';
-import 'package:self_evaluator/constants/colors.dart';
-import 'package:self_evaluator/constants/strings.dart';
-import 'package:http/http.dart' as http;
 import 'dart:convert';
+import 'package:flutter/material.dart';
+import 'package:flutter_tts/flutter_tts.dart';
+import 'package:http/http.dart' as http;
+import 'package:speech_to_text/speech_to_text.dart';
+import 'package:supabase_flutter/supabase_flutter.dart';
+
+import 'package:self_evaluator/config/app_config.dart';
+import 'package:self_evaluator/constants/colors.dart';
+import 'package:self_evaluator/constants/app_routes.dart';
+import 'package:self_evaluator/utils/haptic_feedback.dart';
+import 'package:self_evaluator/utils/user_identity.dart';
+import 'package:self_evaluator/widgets/islamic_pattern_bg.dart';
 
 class ChatMessage {
   final bool isBot;
@@ -24,65 +34,51 @@ class ChatMessage {
 
 class ChatbotScreen extends StatefulWidget {
   final String? initialCategory;
-  const ChatbotScreen({super.key, this.initialCategory});
+  final bool embedded;
+
+  const ChatbotScreen({
+    super.key,
+    this.initialCategory,
+    this.embedded = false,
+  });
 
   @override
   State<ChatbotScreen> createState() => _ChatbotScreenState();
 }
 
-class _ChatbotScreenState extends State<ChatbotScreen> with TickerProviderStateMixin {
+class _ChatbotScreenState extends State<ChatbotScreen> {
+  static String get _chatEndpoint => '${AppConfig.backendUrl}/chat';
+
   final TextEditingController _textController = TextEditingController();
-  final List<ChatMessage> _messages = [];
   final ScrollController _scrollController = ScrollController();
-  bool _isTyping = false;
-  bool _isInitialized = false;
+  final List<ChatMessage> _messages = [];
 
-  // Journey tracking
-  String? _journeySummary;
-  String? _progressNote;
-  int? _pendingCount;
-  bool _isResetting = false;
+  final SupabaseClient _supabase = Supabase.instance.client;
+  late final String _userId = AppIdentity.uid();
 
-  // Voice input (STT)
   final SpeechToText _speech = SpeechToText();
+  final FlutterTts _tts = FlutterTts();
+
   bool _speechInitialized = false;
   bool _isListening = false;
+  bool _isTyping = false;
   String _liveTranscription = '';
+  bool _hasText = false;
 
-  // Voice output (TTS)
-  final FlutterTts _tts = FlutterTts();
-  bool _isSpeaking = false;
-  String _ttsStatus = '';
-  String _currentVoice = 'en-US';
-  final List<String> _availableVoices = ['en-US', 'ur-PK'];
-
-  // Realtime
-  late RealtimeChannel _channel;
-  final supabase = Supabase.instance.client;
-  late final String _userId = supabase.auth.currentUser?.id ?? 'anonymous';
-
-  late AnimationController _waveController;
-  late Animation<double> _waveAnimation;
+  // Verified verse shown at top (static scholar-checked fallback until API keys are live)
+  final String _verseText =
+      '“And let every soul look to what it has put forth for tomorrow — and fear Allah. Indeed, Allah is Acquainted with what you do.”';
+  final String _verseRef = 'Surah Al-Hashr 59:18';
 
   @override
   void initState() {
     super.initState();
-    _initControllers();
+    _textController.addListener(() {
+      final hasText = _textController.text.trim().isNotEmpty;
+      if (hasText != _hasText) setState(() => _hasText = hasText);
+    });
     _initSpeechAndTts();
     _loadInitialHistory();
-    _setupRealtime();
-    _scrollController.addListener(_scrollListener);
-  }
-
-  void _initControllers() {
-    _waveController = AnimationController(
-      vsync: this,
-      duration: const Duration(milliseconds: 1200),
-    )..repeat(reverse: true);
-
-    _waveAnimation = Tween<double>(begin: 0.6, end: 1.0).animate(
-      CurvedAnimation(parent: _waveController, curve: Curves.easeInOut),
-    );
   }
 
   Future<void> _initSpeechAndTts() async {
@@ -93,487 +89,294 @@ class _ChatbotScreenState extends State<ChatbotScreen> with TickerProviderStateM
             _stopListening();
           }
         },
-        onError: (error) {
-          setState(() {
-            _isListening = false;
-            _liveTranscription = "Didn't catch that, insha'Allah. Try again?";
-          });
+        onError: (_) {
+          if (mounted) {
+            setState(() => _isListening = false);
+          }
         },
       );
-
-      await _tts.setLanguage(_currentVoice);
-      await _tts.setSpeechRate(0.6);
-      await _tts.setPitch(1.1);
-      await _tts.setVolume(1.0);
-
-      _tts.setCompletionHandler(() {
-        setState(() {
-          _isSpeaking = false;
-          _ttsStatus = '';
-        });
-      });
-
-      setState(() => _isInitialized = true);
+      await _tts.setLanguage('en-US');
+      await _tts.setSpeechRate(0.55);
     } catch (e) {
-      debugPrint('Init error: $e');
+      debugPrint('Voice init error: $e');
     }
   }
 
   Future<void> _loadInitialHistory() async {
+    // Seed a calm opening prompt when starting fresh
+    if (_userId.isEmpty) {
+      setState(() {
+        _messages.add(ChatMessage(
+          isBot: true,
+          content:
+              'How did you handle moments of impatience today? Was there a time you felt tested?',
+          timestamp: DateTime.now(),
+        ));
+      });
+      return;
+    }
+
     try {
-      final response = await supabase
+      final response = await _supabase
           .from('chat_history')
           .select()
           .eq('user_id', _userId)
           .order('happened_at', ascending: true)
-          .limit(50);
+          .limit(30);
 
-      setState(() {
-        _messages.addAll(response.map((e) => ChatMessage(
-              isBot: e['message_type'] == 'bot' || e['is_from_bot'] == true,
-              content: e['content'] as String? ?? '',
-              timestamp: DateTime.parse(e['happened_at'] as String),
-            )));
-        _scrollToBottom();
-      });
-    } catch (e) {
-      debugPrint('History load error: $e');
-    }
-  }
-
-  void _setupRealtime() {
-    _channel = supabase.channel('chat_history').onPostgresChanges(
-      event: PostgresChangeEvent.all,
-      schema: 'public',
-      table: 'chat_history',
-      filter: PostgresChangeFilter(
-        type: PostgresChangeFilterType.eq,
-        column: 'user_id',
-        value: _userId,
-      ),
-      callback: (payload) {
-        if (!mounted) return;
-
-        final newRecord = payload.newRecord;
-        if (newRecord == null) return;
-
-        // Deduplicate: skip if message already in list (by content + time)
-        final exists = _messages.any((m) =>
-            m.content == (newRecord['content'] as String?) &&
-            m.timestamp.isAtSameMomentAs(DateTime.parse(newRecord['happened_at'] as String)));
-
-        if (exists) return;
-
+      if (!mounted) return;
+      if (response.isNotEmpty) {
         setState(() {
-          _isTyping = false;
-
-          // Update journey state
-          _journeySummary = newRecord['cumulative_summary'] as String?;
-          _progressNote = newRecord['progress_note'] as String?;
-          _pendingCount = newRecord['pending_count'] as int?;
-
-          _messages.add(ChatMessage(
-            isBot: newRecord['message_type'] == 'bot' || newRecord['is_from_bot'] == true,
-            content: newRecord['content'] as String? ?? '',
-            timestamp: DateTime.parse(newRecord['happened_at'] as String),
-          ));
-
-          _scrollToBottom();
-
-          if (newRecord['message_type'] == 'bot' || newRecord['is_from_bot'] == true) {
-            Vibration.vibrate(duration: 50);
-            _speak(newRecord['content'] as String? ?? '');
-          }
+          _messages
+            ..clear()
+            ..addAll(response.map((row) => ChatMessage(
+                  isBot: row['message_type'] == 'bot',
+                  content: (row['content'] ?? '').toString(),
+                  timestamp: DateTime.tryParse(
+                        (row['happened_at'] ?? '').toString(),
+                      ) ??
+                      DateTime.now(),
+                )));
         });
-      },
-    ).subscribe();
-  }
-
-  Future<void> _resetJourney() async {
-    final confirm = await showDialog<bool>(
-      context: context,
-      builder: (context) => AlertDialog(
-        backgroundColor: AppColors.cardBackground,
-        title: Text('Reset Journey?', style: TextStyle(color: AppColors.textLight)),
-        content: Text(
-          'This will clear your conversation history and start fresh. Are you sure?',
-          style: TextStyle(color: AppColors.textLight.withValues(alpha: 0.8)),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.of(context).pop(false),
-            child: Text('Cancel', style: TextStyle(color: AppColors.textLight)),
-          ),
-          TextButton(
-            onPressed: () => Navigator.of(context).pop(true),
-            child: Text('Reset', style: TextStyle(color: Colors.red)),
-          ),
-        ],
-      ),
-    );
-
-    if (confirm != true) return;
-
-    setState(() => _isResetting = true);
-
-    try {
-      final response = await http.post(
-        Uri.parse('https://frnklnwrld-Me.hf.space/reset-journey/$_userId'),
-        headers: {'Content-Type': 'application/json'},
-        body: jsonEncode({'category': widget.initialCategory ?? 'General'}),
-      );
-
-      if (response.statusCode == 200) {
-        setState(() {
-          _messages.clear();
-          _journeySummary = null;
-          _progressNote = null;
-          _pendingCount = 0;
-        });
-
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Journey reset successfully'), backgroundColor: AppColors.accentGreen),
-        );
-      } else {
-        throw Exception('Reset failed: ${response.body}');
+        _scrollToBottom(animate: false);
+        return;
       }
     } catch (e) {
-      debugPrint('Reset error: $e');
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Failed to reset: $e'), backgroundColor: Colors.red),
-      );
-    } finally {
-      setState(() => _isResetting = false);
+      debugPrint('Load history error: $e');
+    }
+
+    if (mounted && _messages.isEmpty) {
+      setState(() {
+        _messages.add(ChatMessage(
+          isBot: true,
+          content:
+              'How did you handle moments of impatience today? Was there a time you felt tested?',
+          timestamp: DateTime.now(),
+        ));
+      });
     }
   }
 
-  Future<void> _startListening() async {
-    if (_isListening || !_speechInitialized) return;
+  Future<void> _toggleListening() async {
+    if (_isListening) {
+      await _stopListening();
+      return;
+    }
+    if (!_speechInitialized) {
+      _showSnack('Microphone is not ready yet. Please try again.');
+      return;
+    }
 
+    Haptic.selection();
     setState(() {
       _isListening = true;
       _liveTranscription = '';
-      _ttsStatus = 'Listening...';
     });
-
-    Vibration.vibrate(duration: 40);
 
     await _speech.listen(
       onResult: (result) {
-        setState(() => _liveTranscription = result.recognizedWords);
-
-        if (result.finalResult && _isListening) {
-          Future.delayed(const Duration(milliseconds: 800), () {
-            if (_isListening && _liveTranscription.trim().isNotEmpty) {
-              _sendMessage(_liveTranscription, fromVoice: true);
-              _stopListening();
-            }
-          });
+        if (!mounted) return;
+        setState(() {
+          _liveTranscription = result.recognizedWords;
+          _textController.text = _liveTranscription;
+        });
+        if (result.finalResult && _liveTranscription.trim().isNotEmpty) {
+          _stopListening();
         }
       },
       listenFor: const Duration(seconds: 30),
-      pauseFor: const Duration(seconds: 5),
-      localeId: _currentVoice,
+      pauseFor: const Duration(seconds: 4),
     );
   }
 
   Future<void> _stopListening() async {
     if (!_isListening) return;
     await _speech.stop();
-    setState(() {
-      _isListening = false;
-      _ttsStatus = '';
-    });
-    Vibration.vibrate(duration: 20);
+    if (mounted) setState(() => _isListening = false);
   }
 
-  Future<void> _speak(String text) async {
-    if (_isSpeaking) await _tts.stop();
+  Future<void> _sendMessage(String text) async {
+    final trimmed = text.trim();
+    if (trimmed.isEmpty) return;
 
+    if (_userId.isEmpty) {
+      _showSnack('Please sign in to save your private reflection.');
+      return;
+    }
+
+    Haptic.selection();
     setState(() {
-      _isSpeaking = true;
-      _ttsStatus = 'Speaking...';
-    });
-
-    await Future.delayed(const Duration(milliseconds: 300));
-    await _tts.speak(text);
-  }
-
-  Future<void> _sendMessage(String text, {bool fromVoice = false}) async {
-    text = text.trim();
-    if (text.isEmpty) return;
-
-    // 1. Optimistic UI update (user message)
-    final userMessage = ChatMessage(
-      isBot: false,
-      content: text,
-      timestamp: DateTime.now(),
-    );
-
-    setState(() {
-      _messages.add(userMessage);
+      _messages.add(ChatMessage(
+        isBot: false,
+        content: trimmed,
+        timestamp: DateTime.now(),
+      ));
       _textController.clear();
       _liveTranscription = '';
       _isTyping = true;
-      _scrollToBottom();
     });
-
-    Vibration.vibrate(duration: 10);
+    _scrollToBottom();
 
     try {
-      // 2. Call FastAPI /chat (category-aware)
-      final apiResponse = await http.post(
-        Uri.parse('https://frnklnwrld-Me.hf.space/chat'),
-        headers: {'Content-Type': 'application/json'},
-        body: jsonEncode({
-          'message': text,
-          'user_id': _userId,
-          'category': widget.initialCategory ?? 'General',
-        }),
-      );
+      final apiResponse = await http
+          .post(
+            Uri.parse(_chatEndpoint),
+            headers: AppIdentity.authHeaders(),
+            body: jsonEncode({
+              'message': trimmed,
+              'category': widget.initialCategory ?? 'General',
+            }),
+          )
+          .timeout(const Duration(seconds: 30));
 
       if (apiResponse.statusCode == 200) {
-        final data = jsonDecode(apiResponse.body);
-        final botContent = data['voice_answer'] ?? 'No reply received';
+        final data = jsonDecode(apiResponse.body) as Map<String, dynamic>;
+        final botContent = (data['voice_answer'] as String?) ??
+            'Thank you for reflecting honestly. Take a calm breath and notice one small step for tomorrow.';
 
-        // 3. Add bot reply to UI
-        final botMessage = ChatMessage(
-          isBot: true,
-          content: botContent,
-          timestamp: DateTime.now(),
-        );
-
+        if (!mounted) return;
         setState(() {
           _isTyping = false;
-          _messages.add(botMessage);
-          _scrollToBottom();
-
-          if (data['voice_answer'] != null) {
-            _speak(data['voice_answer']);
-          }
-
-          _journeySummary = data['cumulative_summary'];
-          _progressNote = data['progress_note'];
-          _pendingCount = data['pending_count'];
+          _messages.add(ChatMessage(
+            isBot: true,
+            content: botContent,
+            timestamp: DateTime.now(),
+          ));
         });
+        _scrollToBottom();
 
-        // 4. Save both messages to Supabase (for history & other devices)
-        await supabase.from('chat_history').insert([
-          {
-            'user_id': _userId,
-            'message_type': 'user',
-            'content': text,
-            'category_context': widget.initialCategory ?? 'General',
-            'happened_at': DateTime.now().toUtc().toIso8601String(),
-          },
-          {
-            'user_id': _userId,
-            'message_type': 'bot',
-            'content': botContent,
-            'category_context': widget.initialCategory ?? 'General',
-            'cumulative_summary': data['cumulative_summary'],
-            'progress_note': data['progress_note'],
-            'pending_count': data['pending_count'],
-            'voice_answer': data['voice_answer'],
-            'happened_at': DateTime.now().toUtc().toIso8601String(),
-          },
-        ]);
+        try {
+          await _supabase.from('chat_history').insert([
+            {
+              'user_id': _userId,
+              'message_type': 'user',
+              'content': trimmed,
+              'category_context': widget.initialCategory ?? 'General',
+              'happened_at': DateTime.now().toUtc().toIso8601String(),
+            },
+            {
+              'user_id': _userId,
+              'message_type': 'bot',
+              'content': botContent,
+              'category_context': widget.initialCategory ?? 'General',
+              'happened_at': DateTime.now().toUtc().toIso8601String(),
+            },
+          ]);
+        } catch (e) {
+          debugPrint('Supabase chat save skipped: $e');
+        }
       } else {
-        throw Exception('API returned ${apiResponse.statusCode}');
+        throw Exception('API ${apiResponse.statusCode}');
       }
     } catch (e) {
-      debugPrint('Send error: $e');
-
-      // Fallback UI message
+      debugPrint('Chat send error: $e');
+      if (!mounted) return;
       setState(() {
         _isTyping = false;
         _messages.add(ChatMessage(
           isBot: true,
-          content: 'Sorry, could not connect right now. Please try again.',
+          content:
+              'I could not reach the reflection server right now. Your thought matters — please try again in a moment.',
           timestamp: DateTime.now(),
         ));
-        _scrollToBottom();
       });
-
-      // Still save user message
-      try {
-        await supabase.from('chat_history').insert({
-          'user_id': _userId,
-          'message_type': 'user',
-          'content': text,
-          'category_context': 'General',
-        });
-      } catch (_) {}
+      _scrollToBottom();
     }
+  }
+
+  Future<void> _reportMessage(String content) async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: AppColors.cardBackground,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(20),
+          side: BorderSide(color: AppColors.cardBorder),
+        ),
+        title: const Text(
+          'Report this question',
+          style: TextStyle(
+            color: AppColors.textLight,
+            fontWeight: FontWeight.w700,
+          ),
+        ),
+        content: const Text(
+          'If this prompt felt inaccurate, offensive, or inappropriate, let us know so we can review and improve it.',
+          style: TextStyle(
+            color: AppColors.textSecondary,
+            height: 1.45,
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text(
+              'Cancel',
+              style: TextStyle(color: AppColors.textSecondary),
+            ),
+          ),
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text(
+              'Submit report',
+              style: TextStyle(
+                color: AppColors.errorColor,
+                fontWeight: FontWeight.w700,
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+
+    if (confirmed != true) return;
+
+    try {
+      await _supabase.from('content_reports').insert({
+        'user_id': _userId.isEmpty ? null : _userId,
+        'content': content,
+        'source': 'daily_checkin_chat',
+        'category': widget.initialCategory ?? 'General',
+      });
+    } catch (e) {
+      debugPrint('Report save error: $e');
+    }
+
+    _showSnack('Thank you. Your report has been recorded for review.');
   }
 
   void _scrollToBottom({bool animate = true}) {
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (_scrollController.hasClients) {
-        _scrollController.animateTo(
-          _scrollController.position.maxScrollExtent,
-          duration: animate ? const Duration(milliseconds: 300) : Duration.zero,
-          curve: Curves.easeOut,
-        );
-      }
+      if (!_scrollController.hasClients) return;
+      _scrollController.animateTo(
+        _scrollController.position.maxScrollExtent,
+        duration: Duration(milliseconds: animate ? 280 : 1),
+        curve: Curves.easeOut,
+      );
     });
   }
 
-  void _scrollListener() {
-    if (_scrollController.position.pixels > 100) {
-      FocusManager.instance.primaryFocus?.unfocus();
-    }
-  }
-
-  Widget _buildWaveform() {
-    return AnimatedBuilder(
-      animation: _waveController,
-      builder: (context, _) {
-        return Row(
-          mainAxisSize: MainAxisSize.min,
-          children: List.generate(5, (i) {
-            final height = 6 + (_waveAnimation.value * 20 * (i % 3 + 1));
-            return AnimatedContainer(
-              duration: Duration(milliseconds: 200 + i * 100),
-              margin: const EdgeInsets.symmetric(horizontal: 2),
-              width: 6,
-              height: _isListening ? height : 6,
-              decoration: BoxDecoration(
-                color: AppColors.accentGreen.withValues(alpha: _isListening ? 0.8 : 0.3),
-                borderRadius: BorderRadius.circular(3),
-              ),
-            );
-          }),
-        );
-      },
-    );
-  }
-
-  Widget _buildJourneySummaryCard() {
-    if (_journeySummary == null && _progressNote == null && _pendingCount == null) {
-      return const SizedBox.shrink();
-    }
-
-    return Container(
-      margin: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-      padding: const EdgeInsets.all(16),
-      decoration: BoxDecoration(
-        color: AppColors.accentGreen.withValues(alpha: 0.15),
-        borderRadius: BorderRadius.circular(16),
-        border: Border.all(color: AppColors.accentGreen.withValues(alpha: 0.3), width: 1.5),
-        boxShadow: [
-          BoxShadow(
-            color: AppColors.accentGreen.withValues(alpha: 0.1),
-            blurRadius: 12,
-            offset: const Offset(0, 4),
-          ),
-        ],
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            children: [
-              Icon(Icons.auto_awesome, color: AppColors.accentGreen, size: 24),
-              const SizedBox(width: 8),
-              Expanded(
-                child: Text(
-                  'Journey Progress',
-                  style: TextStyle(
-                    color: AppColors.accentGreen,
-                    fontSize: 18,
-                    fontWeight: FontWeight.bold,
-                  ),
-                ),
-              ),
-              if (_pendingCount != null)
-                IconButton(
-                  icon: Icon(Icons.refresh, color: AppColors.accentGreen),
-                  onPressed: _isResetting ? null : _resetJourney,
-                  tooltip: 'Reset Journey',
-                ),
-            ],
-          ),
-          if (_progressNote != null) ...[
-            const SizedBox(height: 12),
-            Container(
-              padding: const EdgeInsets.all(12),
-              decoration: BoxDecoration(
-                color: AppColors.cardBackground.withValues(alpha: 0.5),
-                borderRadius: BorderRadius.circular(12),
-              ),
-              child: Row(
-                children: [
-                  Icon(Icons.lightbulb_outline, color: Colors.amber, size: 20),
-                  const SizedBox(width: 8),
-                  Expanded(
-                    child: Text(
-                      _progressNote!,
-                      style: TextStyle(
-                        color: AppColors.textLight.withValues(alpha: 0.85),
-                        fontSize: 14,
-                        fontStyle: FontStyle.italic,
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          ],
-          if (_journeySummary != null) ...[
-            const SizedBox(height: 12),
-            Text(
-              _journeySummary!,
-              style: TextStyle(color: AppColors.textLight.withValues(alpha: 0.9), fontSize: 15, height: 1.5),
-            ),
-          ],
-          if (_pendingCount != null) ...[
-            const SizedBox(height: 12),
-            Container(
-              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-              decoration: BoxDecoration(
-                color: _pendingCount! > 0 ? Colors.orange.withValues(alpha: 0.2) : AppColors.accentGreen.withValues(alpha: 0.2),
-                borderRadius: BorderRadius.circular(20),
-                border: Border.all(
-                  color: _pendingCount! > 0 ? Colors.orange.withValues(alpha: 0.4) : AppColors.accentGreen.withValues(alpha: 0.4),
-                ),
-              ),
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Icon(
-                    _pendingCount! > 0 ? Icons.pending_actions : Icons.check_circle,
-                    color: _pendingCount! > 0 ? Colors.orange : AppColors.accentGreen,
-                    size: 18,
-                  ),
-                  const SizedBox(width: 6),
-                  Text(
-                    _pendingCount! > 0
-                        ? '$_pendingCount pending question${_pendingCount! > 1 ? 's' : ''}'
-                        : 'Journey complete!',
-                    style: TextStyle(
-                      color: _pendingCount! > 0 ? Colors.orange : AppColors.accentGreen,
-                      fontSize: 13,
-                      fontWeight: FontWeight.w600,
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          ],
-        ],
+  void _showSnack(String msg) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(msg, style: const TextStyle(color: AppColors.textLight)),
+        backgroundColor: AppColors.cardBackground,
+        behavior: SnackBarBehavior.floating,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(12),
+          side: BorderSide(color: AppColors.cardBorder),
+        ),
       ),
     );
   }
 
   @override
   void dispose() {
-    _channel.unsubscribe();
     _textController.dispose();
     _scrollController.dispose();
-    _waveController.dispose();
+    _speech.stop();
     _tts.stop();
-    _speech.cancel();
     super.dispose();
   }
 
@@ -581,180 +384,324 @@ class _ChatbotScreenState extends State<ChatbotScreen> with TickerProviderStateM
   Widget build(BuildContext context) {
     return Scaffold(
       backgroundColor: AppColors.primaryDark,
-      appBar: AppBar(
-        title: Text(AppStrings.chatbotWelcome.split(',')[0]),
-        backgroundColor: Colors.transparent,
-        elevation: 0,
-        actions: [
-          PopupMenuButton<String>(
-            icon: Icon(Icons.settings_voice, color: AppColors.textLight),
-            onSelected: (voice) {
-              setState(() => _currentVoice = voice);
-              _tts.setLanguage(voice);
-            },
-            itemBuilder: (context) => _availableVoices
-                .map((v) => PopupMenuItem(value: v, child: Text(v)))
-                .toList(),
-          ),
-        ],
-      ),
-      body: Column(
-        children: [
-          _buildJourneySummaryCard(),
-
-          if (_ttsStatus.isNotEmpty || _isListening)
-            Container(
-              padding: const EdgeInsets.symmetric(vertical: 8),
-              color: AppColors.cardBackground.withValues(alpha: 0.5),
-              child: Center(
+      body: IslamicPatternBackground(
+        topHeight: 150,
+        bottomHeight: 150,
+        opacity: 0.075,
+        child: SafeArea(
+          bottom: !widget.embedded,
+          child: Column(
+            children: [
+              // ── Top bar ─────────────────────────────────────────────────
+              Container(
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 8, vertical: 10),
+                decoration: BoxDecoration(
+                  color: AppColors.navBackground.withValues(alpha: 0.88),
+                  border: Border(
+                    bottom: BorderSide(color: AppColors.faintBorder),
+                  ),
+                ),
                 child: Row(
-                  mainAxisSize: MainAxisSize.min,
                   children: [
-                    if (_isListening) ...[
-                      _buildWaveform(),
-                      const SizedBox(width: 12),
-                    ],
-                    Text(
-                      _ttsStatus.isNotEmpty ? _ttsStatus : "Listening...",
-                      style: TextStyle(
-                        color: AppColors.accentGreen,
-                        fontSize: 14,
-                        fontWeight: FontWeight.w500,
+                    if (!widget.embedded && Navigator.canPop(context))
+                      IconButton(
+                        icon: const Icon(
+                          Icons.arrow_back_rounded,
+                          color: AppColors.textLight,
+                        ),
+                        onPressed: () => Navigator.pop(context),
+                      )
+                    else
+                      const SizedBox(width: 48),
+                    const Expanded(
+                      child: Column(
+                        children: [
+                          Text(
+                            'Daily check-in',
+                            style: TextStyle(
+                              fontSize: 18,
+                              fontWeight: FontWeight.w700,
+                              color: AppColors.textLight,
+                            ),
+                          ),
+                          SizedBox(height: 3),
+                          Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              CircleAvatar(
+                                radius: 4,
+                                backgroundColor: AppColors.accentGreen,
+                              ),
+                              SizedBox(width: 6),
+                              Text(
+                                'Private session',
+                                style: TextStyle(
+                                  fontSize: 12.5,
+                                  color: AppColors.textSecondary,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ],
+                      ),
+                    ),
+                    IconButton(
+                      icon: const Icon(
+                        Icons.calendar_today_outlined,
+                        color: AppColors.textLight,
+                        size: 20,
+                      ),
+                      tooltip: 'Reflection history',
+                      onPressed: () => Navigator.pushNamed(
+                        context,
+                        AppRoutes.reflectionHistory,
                       ),
                     ),
                   ],
                 ),
               ),
-            ),
 
-          if (_liveTranscription.isNotEmpty && _isListening)
-            Padding(
-              padding: const EdgeInsets.all(12),
-              child: Text(
-                "You said: $_liveTranscription",
-                style: TextStyle(
-                  color: AppColors.textLight.withValues(alpha: 0.8),
-                  fontStyle: FontStyle.italic,
+              // ── Messages + Verified verse card ─────────────────────────
+              Expanded(
+                child: ListView(
+                  controller: _scrollController,
+                  physics: const BouncingScrollPhysics(),
+                  padding: const EdgeInsets.fromLTRB(18, 20, 18, 16),
+                  children: [
+                    _buildVerifiedVerseCard(),
+                    const SizedBox(height: 20),
+                    ..._messages.asMap().entries.map((entry) {
+                      final isLast = entry.key == _messages.length - 1;
+                      return _buildBubble(entry.value, showReport: isLast);
+                    }),
+                    if (_isTyping) _buildTypingIndicator(),
+                  ],
                 ),
               ),
-            ),
 
-          Expanded(
-            child: ListView.builder(
-              controller: _scrollController,
-              padding: const EdgeInsets.all(12),
-              itemCount: _messages.length + (_isTyping ? 1 : 0),
-              itemBuilder: (context, index) {
-                if (index < _messages.length) {
-                  final msg = _messages[index];
-                  final isBot = msg.isBot;
-                  return Align(
-                    alignment: isBot ? Alignment.centerLeft : Alignment.centerRight,
-                    child: Container(
-                      margin: const EdgeInsets.symmetric(vertical: 6, horizontal: 8),
-                      padding: const EdgeInsets.symmetric(vertical: 12, horizontal: 16),
-                      decoration: BoxDecoration(
-                        color: isBot
-                            ? AppColors.cardBackground.withValues(alpha: 0.7)
-                            : AppColors.accentGreen.withValues(alpha: 0.25),
-                        borderRadius: BorderRadius.only(
-                          topLeft: Radius.circular(isBot ? 0 : 20),
-                          topRight: Radius.circular(isBot ? 20 : 0),
-                          bottomLeft: const Radius.circular(20),
-                          bottomRight: const Radius.circular(20),
-                        ),
-                        boxShadow: [
-                          BoxShadow(
-                            color: isBot ? Colors.black26 : AppColors.accentGreen.withValues(alpha: 0.3),
-                            blurRadius: 8,
-                            offset: const Offset(0, 2),
+              // ── Input bar ───────────────────────────────────────────────
+              Padding(
+                padding: const EdgeInsets.fromLTRB(18, 6, 18, 14),
+                child: Row(
+                  children: [
+                    Expanded(
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 18),
+                        decoration: BoxDecoration(
+                          color: const Color(0xFF1A202C),
+                          borderRadius: BorderRadius.circular(28),
+                          border: Border.all(
+                            color: _isListening
+                                ? AppColors.accentGreen
+                                : AppColors.cardBorder,
                           ),
-                        ],
-                      ),
-                      child: Text(
-                        msg.content,
-                        style: TextStyle(
-                          color: isBot ? AppColors.textLight : AppColors.buttonText,
-                          fontSize: 16,
+                        ),
+                        child: TextField(
+                          controller: _textController,
+                          style: const TextStyle(
+                            color: AppColors.textLight,
+                            fontSize: 14.5,
+                          ),
+                          textInputAction: TextInputAction.send,
+                          onSubmitted: _sendMessage,
+                          decoration: InputDecoration(
+                            border: InputBorder.none,
+                            hintText: _isListening
+                                ? 'Listening...'
+                                : 'Reflect honestly or speak...',
+                            hintStyle: const TextStyle(
+                              color: AppColors.textSecondary,
+                              fontSize: 14.5,
+                            ),
+                          ),
                         ),
                       ),
                     ),
-                  );
-                }
+                    const SizedBox(width: 12),
+                    GestureDetector(
+                      onTap: _hasText
+                          ? () => _sendMessage(_textController.text)
+                          : _toggleListening,
+                      child: Container(
+                        width: 52,
+                        height: 52,
+                        decoration: BoxDecoration(
+                          color: _isListening
+                              ? AppColors.accentGlow
+                              : AppColors.accentGreen,
+                          shape: BoxShape.circle,
+                        ),
+                        child: Icon(
+                          _hasText
+                              ? Icons.arrow_upward_rounded
+                              : (_isListening
+                                  ? Icons.stop_rounded
+                                  : Icons.mic_none_rounded),
+                          color: AppColors.textDark,
+                          size: 24,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
 
-                return Padding(
-                  padding: const EdgeInsets.only(left: 16, top: 8),
-                  child: Row(
-                    children: List.generate(3, (i) => Container(
-                          width: 8,
-                          height: 8,
-                          margin: const EdgeInsets.symmetric(horizontal: 2),
-                          decoration: BoxDecoration(
-                            color: AppColors.accentGreen.withValues(alpha: 1 - i * 0.35),
-                            shape: BoxShape.circle,
-                          ),
-                        )),
-                  ),
-                );
-              },
+  Widget _buildVerifiedVerseCard() {
+    return Container(
+      padding: const EdgeInsets.all(20),
+      decoration: BoxDecoration(
+        color: AppColors.cardBackground.withValues(alpha: 0.94),
+        borderRadius: BorderRadius.circular(20),
+        border: Border.all(
+          color: AppColors.accentAmber.withValues(alpha: 0.38),
+        ),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 5),
+            decoration: BoxDecoration(
+              color: AppColors.accentAmber.withValues(alpha: 0.14),
+              borderRadius: BorderRadius.circular(16),
+              border: Border.all(
+                color: AppColors.accentAmber.withValues(alpha: 0.35),
+              ),
+            ),
+            child: const Text(
+              'Verified verse',
+              style: TextStyle(
+                fontSize: 12,
+                fontWeight: FontWeight.w600,
+                color: AppColors.accentAmber,
+              ),
             ),
           ),
-
-          Container(
-            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-            decoration: BoxDecoration(
-              color: AppColors.cardBackground.withValues(alpha: 0.8),
-              border: Border(top: BorderSide(color: AppColors.accentGreen.withValues(alpha: 0.3))),
+          const SizedBox(height: 14),
+          Text(
+            _verseText,
+            style: const TextStyle(
+              fontSize: 16,
+              height: 1.5,
+              color: AppColors.textLight,
+              fontWeight: FontWeight.w400,
             ),
-            child: Row(
-              children: [
-                Expanded(
-                  child: TextField(
-                    controller: _textController,
-                    decoration: InputDecoration(
-                      hintText: AppStrings.typeMessageHint,
-                      hintStyle: TextStyle(color: AppColors.textLight.withValues(alpha: 0.6)),
-                      border: InputBorder.none,
-                      contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
-                    ),
-                    style: TextStyle(color: AppColors.textLight),
-                    maxLines: null,
-                    minLines: 1,
-                    textInputAction: TextInputAction.send,
-                    onSubmitted: (_) => _sendMessage(_textController.text),
-                  ),
-                ),
-                const SizedBox(width: 8),
-                GestureDetector(
-                  onLongPressStart: (_) => _startListening(),
-                  onLongPressEnd: (_) => _stopListening(),
-                  child: AnimatedContainer(
-                    duration: const Duration(milliseconds: 300),
-                    width: 56,
-                    height: 56,
-                    decoration: BoxDecoration(
-                      shape: BoxShape.circle,
-                      color: _isListening ? Colors.red.withValues(alpha: 0.8) : AppColors.accentGreen,
-                      boxShadow: [
-                        BoxShadow(
-                          color: _isListening ? Colors.red.withValues(alpha: 0.4) : AppColors.accentGreen.withValues(alpha: 0.4),
-                          blurRadius: 12,
-                          spreadRadius: 2,
-                        ),
-                      ],
-                    ),
-                    child: const Icon(Icons.mic, color: Colors.white),
-                  ),
-                ),
-                const SizedBox(width: 8),
-                IconButton(
-                  icon: Icon(Icons.send, color: AppColors.accentGreen),
-                  onPressed: () => _sendMessage(_textController.text),
-                ),
-              ],
+          ),
+          const SizedBox(height: 12),
+          Text(
+            _verseRef,
+            style: const TextStyle(
+              fontSize: 12.5,
+              color: AppColors.textSecondary,
             ),
           ),
         ],
+      ),
+    );
+  }
+
+  Widget _buildBubble(ChatMessage msg, {bool showReport = false}) {
+    final isBot = msg.isBot;
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 14),
+      child: Column(
+        crossAxisAlignment:
+            isBot ? CrossAxisAlignment.start : CrossAxisAlignment.end,
+        children: [
+          Container(
+            constraints: BoxConstraints(
+              maxWidth: MediaQuery.of(context).size.width * 0.78,
+            ),
+            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+            decoration: BoxDecoration(
+              color: isBot
+                  ? AppColors.cardBackground.withValues(alpha: 0.94)
+                  : const Color(0xFF1A222E),
+              borderRadius: BorderRadius.circular(18),
+              border: Border.all(
+                color: isBot
+                    ? AppColors.cardBorder
+                    : AppColors.accentGreen.withValues(alpha: 0.25),
+              ),
+            ),
+            child: Text(
+              msg.content,
+              style: const TextStyle(
+                fontSize: 15,
+                height: 1.45,
+                color: AppColors.textLight,
+              ),
+            ),
+          ),
+          if (showReport) ...[
+            const SizedBox(height: 10),
+            Align(
+              alignment: Alignment.centerRight,
+              child: GestureDetector(
+                onTap: () => _reportMessage(msg.content),
+                child: Container(
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                  decoration: BoxDecoration(
+                    color: AppColors.cardBackground,
+                    borderRadius: BorderRadius.circular(16),
+                    border: Border.all(
+                      color: AppColors.errorColor.withValues(alpha: 0.35),
+                    ),
+                  ),
+                  child: const Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(
+                        Icons.flag_outlined,
+                        size: 14,
+                        color: AppColors.errorColor,
+                      ),
+                      SizedBox(width: 6),
+                      Text(
+                        'Report this question',
+                        style: TextStyle(
+                          fontSize: 12.5,
+                          fontWeight: FontWeight.w500,
+                          color: AppColors.errorColor,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+
+  Widget _buildTypingIndicator() {
+    return Align(
+      alignment: Alignment.centerLeft,
+      child: Container(
+        margin: const EdgeInsets.only(bottom: 12),
+        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+        decoration: BoxDecoration(
+          color: AppColors.cardBackground,
+          borderRadius: BorderRadius.circular(18),
+          border: Border.all(color: AppColors.cardBorder),
+        ),
+        child: const Text(
+          'Reflecting…',
+          style: TextStyle(
+            fontSize: 13.5,
+            color: AppColors.textSecondary,
+          ),
+        ),
       ),
     );
   }

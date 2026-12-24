@@ -1,9 +1,10 @@
 import 'package:flutter/material.dart';
 import 'package:video_player/video_player.dart';
-import 'package:self_evaluator/constants/app_routes.dart'; // ← we'll create this later
+import 'package:self_evaluator/constants/app_routes.dart';
 import 'package:self_evaluator/constants/colors.dart';
 import 'package:self_evaluator/constants/strings.dart';
-import 'package:firebase_auth/firebase_auth.dart'; // if using Firebase
+import 'package:self_evaluator/widgets/brand_logo.dart';
+import 'package:supabase_flutter/supabase_flutter.dart';
 
 class SplashScreen extends StatefulWidget {
   const SplashScreen({super.key});
@@ -46,8 +47,8 @@ class _SplashScreenState extends State<SplashScreen> with SingleTickerProviderSt
     Future.delayed(const Duration(seconds: 3), () {
       if (!mounted) return;
 
-      final user = FirebaseAuth.instance.currentUser;
-      if (user != null) {
+      final session = Supabase.instance.client.auth.currentSession;
+      if (session != null) {
         // Already logged in → go to dashboard
         Navigator.pushReplacementNamed(context, AppRoutes.dashboard);
       } else {
@@ -107,12 +108,8 @@ class _SplashScreenState extends State<SplashScreen> with SingleTickerProviderSt
               child: Column(
                 mainAxisAlignment: MainAxisAlignment.center,
                 children: [
-                  // Icon (you can replace with your own asset or keep Icon)
-                  Icon(
-                    Icons.self_improvement_rounded,
-                    size: 120,
-                    color: AppColors.accentGreen.withValues(alpha: 0.9),
-                  ),
+                  // Brand crescent emblem (over the welcome video)
+                  const BrandLogo(size: 108),
                   const SizedBox(height: 24),
 
                   // App name

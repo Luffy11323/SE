@@ -1,14 +1,16 @@
 // lib/screens/pool/anonymous_feedback_screen.dart
-// Engine 3 — Anonymous feedback submission form.
-// Shown when a respondent opens a share link (pool token).
-// Writes to Firestore feedbackPools/{poolId}/submissions — fully anonymous.
-// No raw answers are displayed back to the pool owner — only aggregates.
+// Supabase-backend-powered anonymous feedback form (NO Firebase).
+// Loads non-private pool metadata via GET /pool/{token}
+// Submits anonymously via POST /pool/{token}/submit
 
+import 'dart:convert';
 import 'package:flutter/material.dart';
-import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:http/http.dart' as http;
+
+import 'package:self_evaluator/config/app_config.dart';
 import 'package:self_evaluator/constants/colors.dart';
 import 'package:self_evaluator/utils/haptic_feedback.dart';
-import 'package:vibration/vibration.dart';
+import 'package:self_evaluator/widgets/islamic_pattern_bg.dart';
 
 class AnonymousFeedbackScreen extends StatefulWidget {
   final String poolId;
@@ -25,82 +27,74 @@ class AnonymousFeedbackScreen extends StatefulWidget {
       _AnonymousFeedbackScreenState();
 }
 
-class _AnonymousFeedbackScreenState extends State<AnonymousFeedbackScreen>
-    with SingleTickerProviderStateMixin {
-  // Pool metadata loaded from Firestore
-  String _category = '';
-  List<String> _questionIds = [];
-  bool _isLoadingPool = true;
-
-  // Answers: questionId → score (1–5)
-  final Map<String, int?> _answers = {};
-  final _textController = TextEditingController();
+class _AnonymousFeedbackScreenState extends State<AnonymousFeedbackScreen> {
+  String _category = 'Character Growth';
+  Map<String, String> _questions = {};
+  final Map<String, int> _answers = {};
+  bool _isLoading = true;
   bool _isSubmitting = false;
   bool _submitted = false;
+  String? _error;
 
-  late AnimationController _animCtrl;
-  late Animation<double> _fadeAnim;
+  String get _token =>
+      widget.shareToken.isNotEmpty ? widget.shareToken : widget.poolId;
 
   @override
   void initState() {
     super.initState();
-    _animCtrl = AnimationController(
-        vsync: this, duration: const Duration(milliseconds: 700));
-    _fadeAnim =
-        CurvedAnimation(parent: _animCtrl, curve: Curves.easeOutCubic);
-    _animCtrl.forward();
     _loadPool();
-  }
-
-  @override
-  void dispose() {
-    _animCtrl.dispose();
-    _textController.dispose();
-    super.dispose();
   }
 
   Future<void> _loadPool() async {
     try {
-      final doc = await FirebaseFirestore.instance
-          .collection('feedbackPools')
-          .doc(widget.poolId)
-          .get();
-
-      if (!doc.exists) {
+      final res = await http
+          .get(Uri.parse('${AppConfig.backendUrl}/pool/$_token'))
+          .timeout(const Duration(seconds: 20));
+      if (res.statusCode == 200) {
+        final data = jsonDecode(res.body) as Map<String, dynamic>;
+        final rawTexts = data['question_texts'];
+        final Map<String, String> parsed = {};
+        if (rawTexts is Map && rawTexts.isNotEmpty) {
+          rawTexts.forEach((k, v) => parsed[k.toString()] = v.toString());
+        } else {
+          final ids = List<String>.from(data['question_ids'] ?? []);
+          for (final id in ids) {
+            parsed[id] = 'How consistently do you observe this trait? ($id)';
+          }
+        }
         if (mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(
-              const SnackBar(content: Text('Pool not found or expired.')));
-          Navigator.pop(context);
+          setState(() {
+            _category = data['category'] as String? ?? 'Character Growth';
+            _questions = parsed.isNotEmpty
+                ? parsed
+                : const {
+                    'q1': 'Gentle speech in difficult moments',
+                    'q2': 'Listening patiently before responding',
+                    'q3': 'Keeping promises and commitments',
+                  };
+            _isLoading = false;
+          });
         }
         return;
       }
-
-      final data = doc.data()!;
-      final ids = List<String>.from(data['selectedQuestionIds'] ?? []);
-
       setState(() {
-        _category = data['category'] as String? ?? 'General';
-        _questionIds = ids;
-        for (final id in ids) {
-          _answers[id] = null;
-        }
-        _isLoadingPool = false;
+        _error = 'This feedback link could not be found or has expired.';
+        _isLoading = false;
       });
-    } catch (e) {
-      debugPrint('Load pool error: $e');
-      if (mounted) setState(() => _isLoadingPool = false);
+    } catch (_) {
+      if (mounted) {
+        setState(() {
+          _error = 'Could not reach the feedback server right now.';
+          _isLoading = false;
+        });
+      }
     }
   }
 
-  bool get _allAnswered => _answers.values.every((v) => v != null);
-
   Future<void> _submit() async {
-    if (!_allAnswered) {
+    if (_answers.length < _questions.length) {
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text('Please rate all questions before submitting.'),
-          backgroundColor: Colors.redAccent,
-        ),
+        const SnackBar(content: Text('Please rate every question first.')),
       );
       return;
     }
@@ -109,504 +103,248 @@ class _AnonymousFeedbackScreenState extends State<AnonymousFeedbackScreen>
     Haptic.selection();
 
     try {
-      await FirebaseFirestore.instance
-          .collection('feedbackPools/${widget.poolId}/submissions')
-          .add({
-        'answers': _answers,
-        'textFeedback': _textController.text.trim().isEmpty
-            ? null
-            : _textController.text.trim(),
-        'timestamp': FieldValue.serverTimestamp(),
-        // No user ID stored — fully anonymous
-      });
-
-      Vibration.vibrate(pattern: [0, 100, 50, 100]);
-      Haptic.success();
-
-      if (mounted) setState(() => _submitted = true);
-    } catch (e) {
-      Haptic.error();
+      final res = await http
+          .post(
+            Uri.parse('${AppConfig.backendUrl}/pool/$_token/submit'),
+            headers: {'Content-Type': 'application/json'},
+            body: jsonEncode({'answers': _answers}),
+          )
+          .timeout(const Duration(seconds: 20));
+      if (res.statusCode == 200) {
+        if (mounted) setState(() => _submitted = true);
+        return;
+      }
+      throw Exception('HTTP ${res.statusCode}');
+    } catch (_) {
       if (mounted) {
-        setState(() => _isSubmitting = false);
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text('Submission failed: $e'),
-            action: SnackBarAction(
-                label: 'Retry',
-                textColor: AppColors.accentGreen,
-                onPressed: _submit),
+          const SnackBar(
+            content: Text('Could not submit right now. Please try again.'),
           ),
         );
       }
+    } finally {
+      if (mounted) setState(() => _isSubmitting = false);
     }
   }
 
   @override
   Widget build(BuildContext context) {
-    if (_submitted) return _buildThanks();
-
-    return PopScope(
-      canPop: false,
-      onPopInvokedWithResult: (didPop, _) async {
-        if (didPop) return;
-        final nav = Navigator.of(context);
-        if (_answers.values.any((v) => v != null)) {
-          final exit = await _confirmExit();
-          if (exit == true && mounted) nav.pop();
-        } else {
-          nav.pop();
-        }
-      },
-      child: Scaffold(
-        backgroundColor: AppColors.primaryDark,
-        body: SafeArea(
-          child: FadeTransition(
-            opacity: _fadeAnim,
-            child: Column(
-              children: [
-                _buildTopBar(),
-                Expanded(child: _isLoadingPool ? _buildLoading() : _buildForm()),
-                if (!_isLoadingPool) _buildSubmitBar(),
-              ],
-            ),
-          ),
-        ),
-      ),
-    );
-  }
-
-  Widget _buildTopBar() {
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(8, 12, 24, 0),
-      child: Row(
-        children: [
-          IconButton(
-            icon: const Icon(Icons.close_rounded,
-                color: AppColors.textLight, size: 22),
-            onPressed: () async {
-              if (_answers.values.any((v) => v != null)) {
-                final exit = await _confirmExit();
-                if (exit == true && mounted) Navigator.pop(context);
-              } else {
-                Navigator.pop(context);
-              }
-            },
-          ),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                const Text(
-                  'Anonymous Feedback',
-                  style: TextStyle(
-                      color: AppColors.textLight,
-                      fontSize: 18,
-                      fontWeight: FontWeight.w700),
-                ),
-                if (_category.isNotEmpty)
-                  Text(
-                    _category,
-                    style: TextStyle(
-                        color: AppColors.textLight.withValues(alpha: 0.5),
-                        fontSize: 12),
-                  ),
-              ],
-            ),
-          ),
-          // Privacy badge
-          Container(
-            padding:
-                const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
-            decoration: BoxDecoration(
-              color: const Color(0xFF38D9C0).withValues(alpha: 0.1),
-              borderRadius: BorderRadius.circular(20),
-              border: Border.all(
-                  color: const Color(0xFF38D9C0).withValues(alpha: 0.3)),
-            ),
-            child: const Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Icon(Icons.shield_outlined,
-                    color: Color(0xFF38D9C0), size: 13),
-                SizedBox(width: 4),
-                Text('100% Anonymous',
-                    style: TextStyle(
-                        color: Color(0xFF38D9C0),
-                        fontSize: 11,
-                        fontWeight: FontWeight.w600)),
-              ],
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _buildLoading() {
-    return const Center(
-        child: CircularProgressIndicator(color: AppColors.accentGreen));
-  }
-
-  Widget _buildForm() {
-    return SingleChildScrollView(
-      physics: const BouncingScrollPhysics(),
-      padding: const EdgeInsets.fromLTRB(20, 16, 20, 0),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          // Info banner
-          Container(
-            padding: const EdgeInsets.all(14),
-            decoration: BoxDecoration(
-              color: const Color(0xFF38D9C0).withValues(alpha: 0.07),
-              borderRadius: BorderRadius.circular(14),
-              border: Border.all(
-                  color: const Color(0xFF38D9C0).withValues(alpha: 0.2)),
-            ),
-            child: Text(
-              'Your responses are 100% anonymous. The pool owner will only see aggregated patterns — never your individual answers.',
-              style: TextStyle(
-                  color: AppColors.textLight.withValues(alpha: 0.7),
-                  fontSize: 12,
-                  height: 1.5),
-            ),
-          ),
-
-          const SizedBox(height: 20),
-
-          // Questions
-          if (_questionIds.isEmpty)
-            Padding(
-              padding: const EdgeInsets.symmetric(vertical: 40),
-              child: Center(
-                child: Text(
-                  'No questions found for this pool.',
-                  style: TextStyle(
-                      color: AppColors.textLight.withValues(alpha: 0.5)),
-                ),
-              ),
-            )
-          else
-            ..._questionIds.asMap().entries.map((entry) {
-              final i = entry.key;
-              final qId = entry.value;
-              return _buildScoreCard(i + 1, qId);
-            }),
-
-          const SizedBox(height: 16),
-
-          // Optional text feedback
-          Container(
-            decoration: BoxDecoration(
-              color: AppColors.cardBackground.withValues(alpha: 0.5),
-              borderRadius: BorderRadius.circular(16),
-              border: Border.all(
-                  color: AppColors.cardBackground.withValues(alpha: 0.7)),
-            ),
-            child: TextField(
-              controller: _textController,
-              maxLines: 3,
-              style: const TextStyle(color: AppColors.textLight, fontSize: 14),
-              decoration: InputDecoration(
-                hintText: 'Add a note (optional) — stays anonymous',
-                hintStyle: TextStyle(
-                    color: AppColors.textLight.withValues(alpha: 0.3),
-                    fontSize: 13),
-                border: InputBorder.none,
-                contentPadding: const EdgeInsets.all(16),
-              ),
-            ),
-          ),
-
-          const SizedBox(height: 100), // space for submit bar
-        ],
-      ),
-    );
-  }
-
-  Widget _buildScoreCard(int num, String qId) {
-    final selected = _answers[qId];
-
-    // Score labels
-    const labels = {1: 'Never', 2: 'Rarely', 3: 'Sometimes', 4: 'Often', 5: 'Always'};
-    final scoreColors = {
-      1: const Color(0xFFEF5350),
-      2: const Color(0xFFFF8A80),
-      3: const Color(0xFFFFB347),
-      4: const Color(0xFF7BFF9A),
-      5: const Color(0xFF00FF80),
-    };
-
-    return Container(
-      margin: const EdgeInsets.only(bottom: 16),
-      padding: const EdgeInsets.all(18),
-      decoration: BoxDecoration(
-        color: AppColors.cardBackground.withValues(alpha: 0.55),
-        borderRadius: BorderRadius.circular(20),
-        border: Border.all(
-          color: selected != null
-              ? (scoreColors[selected] ?? AppColors.accentGreen)
-                  .withValues(alpha: 0.4)
-              : AppColors.cardBackground.withValues(alpha: 0.7),
-          width: 1.2,
-        ),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          // Question label (qId used as display text since questions are loaded by ID in real use)
-          Row(
-            children: [
-              Container(
-                width: 28,
-                height: 28,
-                decoration: BoxDecoration(
-                  color: AppColors.accentGreen.withValues(alpha: 0.12),
-                  shape: BoxShape.circle,
-                ),
-                child: Center(
-                  child: Text('$num',
-                      style: const TextStyle(
-                          color: AppColors.accentGreen,
-                          fontSize: 12,
-                          fontWeight: FontWeight.w700)),
-                ),
-              ),
-              const SizedBox(width: 10),
-              Expanded(
-                child: Text(
-                  qId, // In full implementation, lookup question text by ID
-                  style: const TextStyle(
-                      color: AppColors.textLight,
-                      fontSize: 14,
-                      fontWeight: FontWeight.w500,
-                      height: 1.4),
-                ),
-              ),
-            ],
-          ),
-
-          const SizedBox(height: 16),
-
-          // Score buttons
-          Row(
-            children: [1, 2, 3, 4, 5].map((score) {
-              final isSelected = selected == score;
-              final color = scoreColors[score] ?? AppColors.accentGreen;
-
-              return Expanded(
-                child: GestureDetector(
-                  onTap: () {
-                    Haptic.selection();
-                    setState(() => _answers[qId] = score);
-                  },
-                  child: AnimatedContainer(
-                    duration: const Duration(milliseconds: 180),
-                    margin: const EdgeInsets.symmetric(horizontal: 3),
-                    padding: const EdgeInsets.symmetric(vertical: 10),
-                    decoration: BoxDecoration(
-                      color: isSelected
-                          ? color.withValues(alpha: 0.2)
-                          : AppColors.primaryDark.withValues(alpha: 0.4),
-                      borderRadius: BorderRadius.circular(10),
-                      border: Border.all(
-                        color: isSelected
-                            ? color.withValues(alpha: 0.7)
-                            : AppColors.textLight.withValues(alpha: 0.1),
-                        width: isSelected ? 1.5 : 1,
-                      ),
-                    ),
-                    child: Column(
-                      children: [
-                        Text(
-                          '$score',
-                          style: TextStyle(
-                            color: isSelected
-                                ? color
-                                : AppColors.textLight.withValues(alpha: 0.5),
-                            fontWeight: isSelected
-                                ? FontWeight.w800
-                                : FontWeight.w400,
-                            fontSize: 16,
-                          ),
-                        ),
-                        const SizedBox(height: 2),
-                        Text(
-                          labels[score] ?? '',
-                          style: TextStyle(
-                            color: isSelected
-                                ? color.withValues(alpha: 0.8)
-                                : AppColors.textLight.withValues(alpha: 0.3),
-                            fontSize: 8,
-                            fontWeight: FontWeight.w600,
-                          ),
-                          textAlign: TextAlign.center,
-                        ),
-                      ],
-                    ),
-                  ),
-                ),
-              );
-            }).toList(),
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _buildSubmitBar() {
-    final answeredCount = _answers.values.where((v) => v != null).length;
-    final total = _questionIds.length;
-    final progress = total > 0 ? answeredCount / total : 0.0;
-
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(20, 8, 20, 24),
-      child: Column(
-        children: [
-          // Mini progress
-          if (total > 0) ...[
-            Row(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
-              children: [
-                Text(
-                  '$answeredCount / $total answered',
-                  style: TextStyle(
-                      color: AppColors.textLight.withValues(alpha: 0.5),
-                      fontSize: 12),
-                ),
-                Text(
-                  _allAnswered ? 'Ready to submit ✓' : 'Answer all to submit',
-                  style: TextStyle(
-                      color: _allAnswered
-                          ? AppColors.accentGreen
-                          : AppColors.textLight.withValues(alpha: 0.4),
-                      fontSize: 12,
-                      fontWeight: FontWeight.w600),
-                ),
-              ],
-            ),
-            const SizedBox(height: 6),
-            ClipRRect(
-              borderRadius: BorderRadius.circular(6),
-              child: LinearProgressIndicator(
-                value: progress,
-                minHeight: 4,
-                backgroundColor: AppColors.cardBackground,
-                valueColor: const AlwaysStoppedAnimation<Color>(
-                    AppColors.accentGreen),
-              ),
-            ),
-            const SizedBox(height: 12),
-          ],
-          ElevatedButton(
-            onPressed: (_isSubmitting || !_allAnswered) ? null : _submit,
-            style: ElevatedButton.styleFrom(
-              backgroundColor: AppColors.accentGreen,
-              disabledBackgroundColor:
-                  AppColors.cardBackground.withValues(alpha: 0.3),
-              foregroundColor: AppColors.primaryDark,
-              minimumSize: const Size(double.infinity, 54),
-              shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(16)),
-              elevation: 0,
-            ),
-            child: _isSubmitting
-                ? const SizedBox(
-                    width: 22,
-                    height: 22,
-                    child: CircularProgressIndicator(
-                        strokeWidth: 2.5, color: AppColors.primaryDark))
-                : const Text('Submit Anonymously',
-                    style: TextStyle(
-                        fontWeight: FontWeight.w700, fontSize: 16)),
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _buildThanks() {
     return Scaffold(
       backgroundColor: AppColors.primaryDark,
-      body: Center(
-        child: Padding(
-          padding: const EdgeInsets.all(40),
+      body: IslamicPatternBackground(
+        topHeight: 150,
+        bottomHeight: 150,
+        opacity: 0.075,
+        child: SafeArea(
           child: Column(
-            mainAxisAlignment: MainAxisAlignment.center,
             children: [
-              Container(
-                width: 88,
-                height: 88,
-                decoration: BoxDecoration(
-                  color: AppColors.accentGreen.withValues(alpha: 0.12),
-                  shape: BoxShape.circle,
+              Padding(
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 8, vertical: 10),
+                child: Row(
+                  children: [
+                    IconButton(
+                      icon: const Icon(Icons.arrow_back_rounded,
+                          color: AppColors.textLight),
+                      onPressed: () => Navigator.pop(context),
+                    ),
+                    Expanded(
+                      child: Column(
+                        children: [
+                          const Text(
+                            'Anonymous Feedback',
+                            style: TextStyle(
+                              fontSize: 18,
+                              fontWeight: FontWeight.w700,
+                              color: AppColors.textLight,
+                            ),
+                          ),
+                          Text(
+                            _category,
+                            style: const TextStyle(
+                              fontSize: 12.5,
+                              color: AppColors.accentTeal,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    const SizedBox(width: 48),
+                  ],
                 ),
-                child: const Icon(Icons.check_rounded,
-                    color: AppColors.accentGreen, size: 48),
               ),
-              const SizedBox(height: 28),
-              const Text(
-                'JazakAllah Khair!',
-                style: TextStyle(
-                    color: AppColors.textLight,
-                    fontSize: 26,
-                    fontWeight: FontWeight.w800),
-              ),
-              const SizedBox(height: 12),
-              Text(
-                'Your anonymous feedback has been submitted. The pool owner will only see aggregated patterns once enough responses are collected.',
-                style: TextStyle(
-                    color: AppColors.textLight.withValues(alpha: 0.65),
-                    fontSize: 14,
-                    height: 1.6),
-                textAlign: TextAlign.center,
-              ),
-              const SizedBox(height: 36),
-              OutlinedButton(
-                onPressed: () => Navigator.pop(context),
-                style: OutlinedButton.styleFrom(
-                  foregroundColor: AppColors.textLight,
-                  side: BorderSide(
-                      color: AppColors.textLight.withValues(alpha: 0.25)),
-                  padding: const EdgeInsets.symmetric(
-                      horizontal: 32, vertical: 14),
-                  shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(14)),
-                ),
-                child: const Text('Close'),
+              Expanded(
+                child: _isLoading
+                    ? const Center(
+                        child: CircularProgressIndicator(
+                            color: AppColors.accentTeal),
+                      )
+                    : _submitted
+                        ? const Center(
+                            child: Padding(
+                              padding: EdgeInsets.all(28),
+                              child: Column(
+                                mainAxisAlignment: MainAxisAlignment.center,
+                                children: [
+                                  Icon(Icons.check_circle_outline_rounded,
+                                      color: AppColors.accentGreen, size: 56),
+                                  SizedBox(height: 16),
+                                  Text(
+                                    'JazakAllah Khair',
+                                    style: TextStyle(
+                                      fontSize: 22,
+                                      fontWeight: FontWeight.w700,
+                                      color: AppColors.textLight,
+                                    ),
+                                  ),
+                                  SizedBox(height: 8),
+                                  Text(
+                                    'Your anonymous response was saved. Only group averages will ever be shown.',
+                                    textAlign: TextAlign.center,
+                                    style: TextStyle(
+                                      color: AppColors.textSecondary,
+                                      height: 1.45,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          )
+                        : _error != null
+                            ? Center(
+                                child: Padding(
+                                  padding: const EdgeInsets.all(28),
+                                  child: Text(
+                                    _error!,
+                                    textAlign: TextAlign.center,
+                                    style: const TextStyle(
+                                        color: AppColors.textSecondary),
+                                  ),
+                                ),
+                              )
+                            : ListView(
+                                padding:
+                                    const EdgeInsets.fromLTRB(20, 12, 20, 28),
+                                children: [
+                                  ..._questions.entries.map((entry) {
+                                    final selected = _answers[entry.key];
+                                    return Container(
+                                      margin: const EdgeInsets.only(bottom: 14),
+                                      padding: const EdgeInsets.all(18),
+                                      decoration: BoxDecoration(
+                                        color: AppColors.cardBackground,
+                                        borderRadius: BorderRadius.circular(18),
+                                        border: Border.all(
+                                            color: AppColors.cardBorder),
+                                      ),
+                                      child: Column(
+                                        crossAxisAlignment:
+                                            CrossAxisAlignment.start,
+                                        children: [
+                                          Text(
+                                            entry.value,
+                                            style: const TextStyle(
+                                              fontSize: 15,
+                                              fontWeight: FontWeight.w600,
+                                              color: AppColors.textLight,
+                                              height: 1.4,
+                                            ),
+                                          ),
+                                          const SizedBox(height: 14),
+                                          Row(
+                                            children: List.generate(5, (i) {
+                                              final score = i + 1;
+                                              final isSel = selected == score;
+                                              return Expanded(
+                                                child: Padding(
+                                                  padding:
+                                                      const EdgeInsets.symmetric(
+                                                          horizontal: 3),
+                                                  child: InkWell(
+                                                    onTap: () => setState(() =>
+                                                        _answers[entry.key] =
+                                                            score),
+                                                    borderRadius:
+                                                        BorderRadius.circular(
+                                                            10),
+                                                    child: Container(
+                                                      padding: const EdgeInsets
+                                                          .symmetric(
+                                                          vertical: 11),
+                                                      alignment:
+                                                          Alignment.center,
+                                                      decoration: BoxDecoration(
+                                                        color: isSel
+                                                            ? AppColors
+                                                                .accentTeal
+                                                                .withValues(
+                                                                    alpha: 0.22)
+                                                            : const Color(
+                                                                0xFF10141C),
+                                                        borderRadius:
+                                                            BorderRadius
+                                                                .circular(10),
+                                                        border: Border.all(
+                                                          color: isSel
+                                                              ? AppColors
+                                                                  .accentTeal
+                                                              : AppColors
+                                                                  .cardBorder,
+                                                        ),
+                                                      ),
+                                                      child: Text(
+                                                        '$score',
+                                                        style: TextStyle(
+                                                          fontWeight:
+                                                              FontWeight.w700,
+                                                          color: isSel
+                                                              ? AppColors
+                                                                  .accentTeal
+                                                              : AppColors
+                                                                  .textLight,
+                                                        ),
+                                                      ),
+                                                    ),
+                                                  ),
+                                                ),
+                                              );
+                                            }),
+                                          ),
+                                        ],
+                                      ),
+                                    );
+                                  }),
+                                  const SizedBox(height: 10),
+                                  SizedBox(
+                                    height: 52,
+                                    child: ElevatedButton(
+                                      onPressed: _isSubmitting ? null : _submit,
+                                      style: ElevatedButton.styleFrom(
+                                        backgroundColor: AppColors.accentTeal,
+                                        foregroundColor: AppColors.textDark,
+                                        shape: RoundedRectangleBorder(
+                                          borderRadius:
+                                              BorderRadius.circular(26),
+                                        ),
+                                      ),
+                                      child: Text(
+                                        _isSubmitting
+                                            ? 'Sending…'
+                                            : 'Submit anonymously',
+                                        style: const TextStyle(
+                                          fontWeight: FontWeight.w700,
+                                          fontSize: 15.5,
+                                        ),
+                                      ),
+                                    ),
+                                  ),
+                                ],
+                              ),
               ),
             ],
           ),
         ),
-      ),
-    );
-  }
-
-  Future<bool?> _confirmExit() {
-    return showDialog<bool>(
-      context: context,
-      builder: (_) => AlertDialog(
-        backgroundColor: AppColors.cardBackground,
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
-        title: const Text('Discard Feedback?',
-            style: TextStyle(color: AppColors.textLight)),
-        content: Text(
-          'Your answers will be lost.',
-          style: TextStyle(color: AppColors.textLight.withValues(alpha: 0.7)),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(context, false),
-            child: Text('Keep Editing',
-                style: TextStyle(
-                    color: AppColors.textLight.withValues(alpha: 0.7))),
-          ),
-          TextButton(
-            onPressed: () => Navigator.pop(context, true),
-            child: const Text('Discard',
-                style: TextStyle(color: Colors.redAccent)),
-          ),
-        ],
       ),
     );
   }

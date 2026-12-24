@@ -1,8 +1,7 @@
 // lib/screens/onboarding/complete_profile_screen.dart
 
 import 'package:flutter/material.dart';
-import 'package:firebase_auth/firebase_auth.dart';
-import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 import 'package:timezone/timezone.dart' as tz;
 import 'package:timezone/data/latest.dart' as tz;
@@ -157,19 +156,20 @@ class _CompleteProfileScreenState extends State<CompleteProfileScreen>
   Future<void> _saveProfileAndContinue() async {
     if (!_formKey.currentState!.validate()) return;
 
-    final user = FirebaseAuth.instance.currentUser;
+    final user = Supabase.instance.client.auth.currentUser;
     if (user == null) return;
 
     try {
-      await FirebaseFirestore.instance.collection('users').doc(user.uid).set({
-        'name': _nameController.text.trim(),
-        'age': int.tryParse(_ageController.text.trim()) ?? 0,
-        'reminderHour': _selectedTime?.hour,
-        'reminderMinute': _selectedTime?.minute,
-        'religiousRemindersEnabled': _religiousReminders,
-        'createdAt': FieldValue.serverTimestamp(),
-        'updatedAt': FieldValue.serverTimestamp(),
-      }, SetOptions(merge: true));
+      await Supabase.instance.client.from('profiles').upsert({
+        'id': user.id,
+        'display_name': _nameController.text.trim(),
+        'age_group': _ageController.text.trim(),
+        'reminder_hour': _selectedTime?.hour,
+        'reminder_minute': _selectedTime?.minute,
+        'religious_reminders_enabled': _religiousReminders,
+        'profile_completed': true,
+        'updated_at': DateTime.now().toUtc().toIso8601String(),
+      });
 
       // Schedule real daily reminder if time is selected and reminders enabled
       if (_selectedTime != null && _religiousReminders) {

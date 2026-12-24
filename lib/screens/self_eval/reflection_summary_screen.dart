@@ -6,6 +6,7 @@ import 'package:self_evaluator/constants/colors.dart';
 import 'package:self_evaluator/constants/app_routes.dart';
 import 'package:self_evaluator/services/reflection_service.dart';
 import 'package:self_evaluator/utils/haptic_feedback.dart';
+import 'package:self_evaluator/utils/user_identity.dart';
 
 class ReflectionSummaryScreen extends StatefulWidget {
   final Map<String, dynamic> answers;
@@ -28,8 +29,7 @@ class ReflectionSummaryScreen extends StatefulWidget {
 class _ReflectionSummaryScreenState extends State<ReflectionSummaryScreen>
     with SingleTickerProviderStateMixin {
   final supabase = Supabase.instance.client;
-  late final String _userId =
-      supabase.auth.currentUser?.id ?? 'anonymous';
+  late final String _userId = AppIdentity.uid();
 
   bool _isSaving = false;
   bool _isLoading = false;

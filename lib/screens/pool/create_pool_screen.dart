@@ -7,9 +7,8 @@ import 'dart:convert';
 import 'dart:math';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import 'package:cloud_firestore/cloud_firestore.dart';
-import 'package:firebase_auth/firebase_auth.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
+import 'package:self_evaluator/config/app_config.dart';
 import 'package:self_evaluator/constants/colors.dart';
 import 'package:self_evaluator/models/feedback_question_model.dart';
 import 'package:self_evaluator/utils/haptic_feedback.dart';
@@ -101,11 +100,9 @@ class _CreatePoolScreenState extends State<CreatePoolScreen>
         ? questionIds
         : _allQuestions.take(5).map((q) => q.id).toList();
 
-    final fireUser = FirebaseAuth.instance.currentUser;
-    final supaUser = Supabase.instance.client.auth.currentUser;
-    final userId = supaUser?.id ?? fireUser?.uid ?? 'anonymous';
+    final userId = Supabase.instance.client.auth.currentUser?.id ?? '';
 
-    if (userId == 'anonymous') {
+    if (userId.isEmpty) {
       ScaffoldMessenger.of(context).showSnackBar(
           const SnackBar(content: Text('You must be logged in.')));
       return;
@@ -116,31 +113,19 @@ class _CreatePoolScreenState extends State<CreatePoolScreen>
 
     try {
       final token = _generateToken(10);
-
-      // ── Primary write: Firestore (existing schema) ─────────────────────────
-      await FirebaseFirestore.instance.collection('feedbackPools').add({
-        'ownerUserId': userId,
-        'category': _selectedCategory,
-        'creationTimestamp': FieldValue.serverTimestamp(),
-        'shareLinkToken': token,
-        'selectedQuestionIds': ids,
-        'responseCount': 0,
-        'minThreshold': 5, // must reach 5 responses before results unlock
-      });
-
-      // ── Secondary write: Supabase (future backend alignment) ───────────────
-      try {
-        await Supabase.instance.client.from('pools').upsert({
-          'owner_id': userId,
-          'category': _selectedCategory,
-          'share_token': token,
-          'question_ids': ids,
-          'min_threshold': 5,
-          'created_at': DateTime.now().toUtc().toIso8601String(),
-        });
-      } catch (_) {
-        // Supabase pools table may not exist yet — non-fatal
+      final questionTexts = <String, String>{};
+      for (final q in _allQuestions.where((q) => ids.contains(q.id))) {
+        questionTexts[q.id] = q.question;
       }
+
+      await Supabase.instance.client.from('pools').insert({
+        'owner_id': userId,
+        'category': _selectedCategory,
+        'share_token': token,
+        'question_ids': ids,
+        'question_texts': questionTexts,
+        'min_threshold': 5,
+      });
 
       Haptic.success();
 
@@ -159,7 +144,7 @@ class _CreatePoolScreenState extends State<CreatePoolScreen>
   }
 
   void _showSuccessSheet(String token) {
-    final link = 'https://self-evaluator.app/feedback/$token';
+    final link = '${AppConfig.feedbackWebUrl}?pool=$token';
     showModalBottomSheet(
       context: context,
       isScrollControlled: true,

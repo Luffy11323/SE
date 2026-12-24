@@ -1,14 +1,13 @@
 // lib/screens/self_eval/reflection_home_screen.dart
 
 import 'package:flutter/material.dart';
-import 'package:cloud_firestore/cloud_firestore.dart';
-import 'package:firebase_auth/firebase_auth.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:intl/intl.dart';
 import 'package:self_evaluator/constants/colors.dart';
 import 'package:self_evaluator/constants/strings.dart';
 import 'package:self_evaluator/constants/app_routes.dart';
 import 'package:self_evaluator/models/category_journey_model.dart';
+import 'package:self_evaluator/utils/user_identity.dart';
 
 class ReflectionHomeScreen extends StatefulWidget {
   const ReflectionHomeScreen({super.key});
@@ -23,9 +22,8 @@ class _ReflectionHomeScreenState extends State<ReflectionHomeScreen>
   late Animation<double> _fadeAnim;
   late Animation<double> _scaleAnim;
 
-  final user = FirebaseAuth.instance.currentUser;
   final supabase = Supabase.instance.client;
-  late final String _userId = supabase.auth.currentUser?.id ?? user?.uid ?? 'anonymous';
+  late final String _userId = AppIdentity.uid();
 
   // Categories aligned with backend MCQ system — each entry includes a color.
   final List<Map<String, dynamic>> _categories = [
@@ -96,19 +94,19 @@ class _ReflectionHomeScreenState extends State<ReflectionHomeScreen>
             'main_loopholes': row['main_loopholes'] ?? [],
           });
         } else {
-          // Fallback: check Firestore for legacy reflections
-          final firestoreQuery = await FirebaseFirestore.instance
-              .collection('reflections')
-              .where('userId', isEqualTo: user?.uid)
-              .where('category', isEqualTo: categoryName)
-              .orderBy('completedAt', descending: true)
-              .limit(1)
-              .get();
+          // Fallback: check Supabase reflections table
+          final rows = await supabase
+              .from('reflections')
+              .select('completed_at')
+              .eq('user_id', _userId)
+              .eq('category', categoryName)
+              .order('completed_at', ascending: false)
+              .limit(1);
 
-          if (firestoreQuery.docs.isNotEmpty) {
-            final data = firestoreQuery.docs.first.data();
-            final completedAt =
-                (data['completedAt'] as Timestamp?)?.toDate();
+          if (rows.isNotEmpty) {
+            final completedAt = DateTime.tryParse(
+              (rows.first['completed_at'] ?? '').toString(),
+            );
             sessions[categoryName] = CategoryJourney(
               category: categoryName,
               status: 'completed',

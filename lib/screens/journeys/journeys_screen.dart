@@ -7,6 +7,7 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:self_evaluator/constants/colors.dart';
 import 'package:self_evaluator/constants/app_routes.dart';
 import 'package:self_evaluator/models/category_journey_model.dart';
+import 'package:self_evaluator/utils/user_identity.dart';
 
 class JourneysScreen extends StatefulWidget {
   const JourneysScreen({super.key});
@@ -18,8 +19,7 @@ class JourneysScreen extends StatefulWidget {
 class _JourneysScreenState extends State<JourneysScreen>
     with SingleTickerProviderStateMixin {
   final supabase = Supabase.instance.client;
-  late final String _userId =
-      supabase.auth.currentUser?.id ?? 'anonymous';
+  late final String _userId = AppIdentity.uid();
 
   Map<String, CategoryJourney> _journeyMap = {};
   bool _isLoading = true;
