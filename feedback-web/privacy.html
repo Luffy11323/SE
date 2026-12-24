@@ -1,0 +1,235 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Privacy Policy — Self Evaluator</title>
+  <style>
+    :root {
+      --bg: #0a0d12;
+      --card: #141923;
+      --border: rgba(255, 255, 255, 0.09);
+      --text: #f2f4f8;
+      --muted: #9aa3b2;
+      --green: #10d98e;
+      --teal: #29c6c1;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.7;
+      padding: 36px 16px 64px;
+    }
+    .wrap {
+      max-width: 760px;
+      margin: 0 auto;
+    }
+    header {
+      margin-bottom: 28px;
+      padding-bottom: 20px;
+      border-bottom: 1px solid var(--border);
+    }
+    .badge {
+      display: inline-block;
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--green);
+      background: rgba(16, 217, 142, 0.12);
+      border: 1px solid rgba(16, 217, 142, 0.35);
+      border-radius: 20px;
+      padding: 4px 12px;
+      margin-bottom: 12px;
+    }
+    h1 {
+      font-size: 32px;
+      font-weight: 700;
+      letter-spacing: -0.4px;
+      margin-bottom: 6px;
+    }
+    .updated {
+      color: var(--muted);
+      font-size: 14px;
+    }
+    .card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 18px;
+      padding: 24px;
+      margin-bottom: 18px;
+    }
+    h2 {
+      font-size: 19px;
+      font-weight: 700;
+      color: var(--text);
+      margin-bottom: 10px;
+    }
+    p, li {
+      color: #c3cbd6;
+      font-size: 15px;
+      margin-bottom: 10px;
+    }
+    ul {
+      padding-left: 20px;
+    }
+    li { margin-bottom: 6px; }
+    a {
+      color: var(--teal);
+      text-decoration: none;
+    }
+    a:hover { text-decoration: underline; }
+    .promise {
+      border-color: rgba(16, 217, 142, 0.28);
+      background: linear-gradient(180deg, rgba(16, 217, 142, 0.07), var(--card));
+    }
+    footer {
+      text-align: center;
+      color: var(--muted);
+      font-size: 13px;
+      margin-top: 28px;
+    }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <header>
+      <span class="badge">Self Evaluator</span>
+      <h1>Privacy Policy</h1>
+      <p class="updated">Last updated: December 25, 2026</p>
+    </header>
+
+    <section class="card promise">
+      <h2>Our Privacy Promise</h2>
+      <p>
+        Self Evaluator is built for private faith-guided self-reflection (<em>muhasabah</em>).
+        We do <strong>not</strong> run ads, we do <strong>not</strong> sell your personal data,
+        and we do <strong>not</strong> use third-party advertising trackers. You can permanently
+        delete your account and all stored data at any time inside the app.
+      </p>
+    </section>
+
+    <section class="card">
+      <h2>1. Who This App Is For</h2>
+      <p>
+        Self Evaluator is intended for <strong>adults (18 years and older)</strong>. We do not
+        knowingly collect personal information from children or minors. If you believe a minor has
+        created an account, please contact us so we can delete it promptly.
+      </p>
+    </section>
+
+    <section class="card">
+      <h2>2. Information We Collect</h2>
+      <ul>
+        <li><strong>Account details:</strong> Email address, display name, and authentication
+          identifier (managed via Supabase Auth, including optional Google Sign-In).</li>
+        <li><strong>Profile & preferences:</strong> Optional reminder time, notification
+          preferences, and streak progress.</li>
+        <li><strong>Reflections & journey data:</strong> Messages you send in Daily Check-in,
+          MCQ journey answers, and reflection summaries you choose to save.</li>
+        <li><strong>Voice input (optional):</strong> If you use the microphone feature, audio is
+          processed on-device or by your device's speech recognition service to convert speech to
+          text. We do not store raw voice recordings.</li>
+        <li><strong>Safety reports:</strong> When you tap <em>Report this question</em>, the
+          reported text and category are saved for content review.</li>
+      </ul>
+    </section>
+
+    <section class="card">
+      <h2>3. Anonymous Feedback Pools</h2>
+      <ul>
+        <li>Friends who open a Feedback Pool link do <strong>not</strong> need to log in and no
+          respondent identity or account ID is stored with their submission.</li>
+        <li>Individual pool submissions are locked from client access at the database level.</li>
+        <li>Pool owners can view <strong>only combined average scores</strong>, and only after
+          the minimum response threshold (default: 5 responses) is met.</li>
+      </ul>
+    </section>
+
+    <section class="card">
+      <h2>4. How Your Data Is Used & Processed</h2>
+      <ul>
+        <li>To authenticate your account and isolate your private data from other users using
+          strict database Row Level Security (RLS).</li>
+        <li>To generate reflective replies and MCQ journey summaries through our backend API
+          hosted on Hugging Face Spaces.</li>
+        <li>To deliver optional local daily reflection reminders on your device.</li>
+        <li>To review flagged prompts submitted via the in-app reporting feature.</li>
+      </ul>
+    </section>
+
+    <section class="card">
+      <h2>5. Service Providers We Use</h2>
+      <ul>
+        <li><strong>Supabase</strong> — Authentication and encrypted database storage with
+          per-user Row Level Security.</li>
+        <li><strong>Hugging Face Spaces</strong> — Backend API hosting and AI inference for
+          reflection chat and MCQ journey sessions.</li>
+        <li><strong>Google Sign-In (optional)</strong> — Used only if you choose to sign in with
+          your Google account.</li>
+      </ul>
+      <p>
+        We do not share your personal reflections with advertisers, data brokers, or unrelated
+        third parties.
+      </p>
+    </section>
+
+    <section class="card">
+      <h2>6. Data Security</h2>
+      <p>
+        All communication between the app, backend, and database uses encrypted HTTPS/TLS
+        connections. Your account token is verified on the server for protected requests, and
+        database access is restricted by Row Level Security so users can access only their own
+        records.
+      </p>
+    </section>
+
+    <section class="card">
+      <h2>7. Deleting Your Account & Data</h2>
+      <p>
+        You can delete your account at any time inside the app via
+        <strong>Settings → Account → Delete my account</strong>. Deleting your account removes
+        your authentication profile and cascades deletion across your saved reflections, journeys,
+        chat history, pools, and preferences.
+      </p>
+      <p>
+        You may also request account or data deletion by emailing
+        <a href="mailto:support@kodessy.com">support@kodessy.com</a> from your registered email
+        address.
+      </p>
+    </section>
+
+    <section class="card">
+      <h2>8. Religious & Mental Health Disclaimer</h2>
+      <p>
+        Self Evaluator is a personal reflection tool only. It does <strong>not</strong> issue
+        religious rulings (<em>fatwa</em>), and it is <strong>not</strong> medical, psychological,
+        or mental health therapy. For religious rulings, consult a qualified scholar. If you are
+        experiencing severe distress or a crisis, please contact a qualified professional or local
+        emergency support services immediately.
+      </p>
+    </section>
+
+    <section class="card">
+      <h2>9. Changes to This Policy</h2>
+      <p>
+        We may update this Privacy Policy as the app evolves. Material changes will be reflected
+        with an updated date at the top of this page.
+      </p>
+    </section>
+
+    <section class="card">
+      <h2>10. Contact Us</h2>
+      <p>
+        For privacy questions, feedback, or deletion requests, contact us at:<br />
+        <strong>Email:</strong> <a href="mailto:support@kodessy.com">support@kodessy.com</a><br />
+        <strong>Website:</strong> <a href="https://kodessy.com">https://kodessy.com</a>
+      </p>
+    </section>
+
+    <footer>
+      <p>© 2026 Self Evaluator · Built for private muhasabah.</p>
+    </footer>
+  </div>
+</body>
+</html>

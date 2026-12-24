@@ -554,7 +554,7 @@ class _LoginScreenState extends State<LoginScreen>
                             GestureDetector(
                               onTap: () => _showLegalDialog(
                                 'Privacy Policy',
-                                'No ads, no data selling, and no third-party tracking. Your reflections are private and you can permanently delete your account and data at any time from Settings.',
+                                'No ads, no data selling, and no third-party tracking. Your reflections are private and you can permanently delete your account and data at any time from Settings.\n\nFull policy:\nhttps://kodessy.com/app-privacy/self-evaluator',
                               ),
                               child: const Text(
                                 'Privacy Policy',
